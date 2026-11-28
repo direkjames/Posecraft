@@ -4,6 +4,7 @@ import { cleanCamera } from './camera.js';
 import { MAX_PLAYERS, clampPlace } from './cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK } from './presets.js';
 import { LIMIT } from './saved.js';
+import { ITEMS } from './props.js';
 
 export const VERSION = 1;
 export const MAX_FILE = 20 * 1024 * 1024;
@@ -21,6 +22,35 @@ const text = (v, fallback) => (typeof v === 'string' && v.trim() ? v.slice(0, 30
 // only pictures stored inside the file: a file can never make the app fetch an address
 const isImage = (v, types, limit) => typeof v === 'string' && v.length <= limit
   && new RegExp(`^data:image/(${types});base64,[A-Za-z0-9+/]+={0,2}$`).test(v);
+
+export const ITEM_RANGES = { turn: [-180, 180], slide: [-8, 8], size: [40, 220] };
+export const CAPE_RANGES = { lift: [0, 100], spread: [0, 90] };
+const PICTURE_LIMIT = 200_000;
+
+function cleanItem(item) {
+  if (!item) return null;
+  const custom = item.type === 'custom';
+  if (custom ? !isImage(item.png, 'png', PICTURE_LIMIT) : !Object.hasOwn(ITEMS, item.type)) return null;
+  return {
+    type: item.type,
+    ...(custom ? { png: item.png } : {}),
+    turn: within(item.turn, ITEM_RANGES.turn, 0),
+    slide: within(item.slide, ITEM_RANGES.slide, 0),
+    size: within(item.size, ITEM_RANGES.size, 100),
+  };
+}
+
+/** The optional things a player wears or holds; anything odd is dropped. */
+export function cleanGear(p) {
+  const cape = p?.cape;
+  return {
+    items: { r: cleanItem(p?.items?.r), l: cleanItem(p?.items?.l) },
+    cape: cape && isImage(cape.png, 'png', PICTURE_LIMIT) ? {
+      png: cape.png, mode: cape.mode === 'elytra' ? 'elytra' : 'cape',
+      lift: within(cape.lift, CAPE_RANGES.lift, 12), spread: within(cape.spread, CAPE_RANGES.spread, 30),
+    } : null,
+  };
+}
 
 function cleanLights(l) {
   const out = {};
@@ -58,6 +88,7 @@ export function cleanScene(data) {
     return {
       name: text(p.name, `Player ${i + 1}`), skin: p.skin, solid: p.solid !== false, hidden: p.hidden === true,
       pose: sanitize(p.pose),
+      ...cleanGear(p),
       ...Object.fromEntries(['x', 'z', 'lift', 'turn', 'size'].map(k => [k, clampPlace(k, Number.isFinite(p[k]) ? p[k] : k === 'size' ? 100 : 0)])),
     };
   });

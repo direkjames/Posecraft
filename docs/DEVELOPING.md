@@ -2,6 +2,7 @@
 
 ```powershell
 npm install
+npm run textures
 npm run dev
 npm test
 npm run build
@@ -17,6 +18,9 @@ npm run build
 | `src/presets.js` | Lighting looks and backgrounds |
 | `src/pose.js` | Joint limits and preset poses |
 | `src/camera.js` | Shot sizes, angles, lenses, picture shapes |
+| `src/props.js` | Item shapes and grips |
+| `src/textures.js` | Loads the item textures |
+| `tools/get-textures.mjs` | Copies those textures out of a Minecraft jar |
 | `src/scene.js` | Scene and backup files, checking and merging |
 | `src/store.js` | Autosave storage |
 | `src/cast.js` | Players, their positions, undo snapshots |
@@ -25,3 +29,5 @@ npm run build
 | `src/main.js` | Controls |
 
 Files added to `public/` must also be listed in `vite.config.js`, or they are not available offline.
+
+`npm run textures` fills `src/mc/` from your 26.3 jar (or pass a jar path after `--`). Those files are Mojang's: they are ignored by git, and a build that includes them must not be published openly.

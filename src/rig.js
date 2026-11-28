@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { ORIGINS, boxData, jointData, jointPositions, miter, positions, trimmed, voxelize } from './geometry.js';
 
+import { ITEMS, TORCH_FLAME, TORCH_STICK, BLOCK_FACES, extrude, box } from './props.js';
+
 const rad = THREE.MathUtils.degToRad;
 
 const BEVEL = 0.2;
@@ -101,6 +103,7 @@ export function buildRig(texture, { slim, legacy, hat, canvas }, { solid = true 
   };
 
   const root = new THREE.Group();
+  const hands = {};
   const body = group(root, 0, 12);
   const waist = group(body, 0, 6);
   const hips = group(body, 0, 6);
@@ -125,6 +128,7 @@ export function buildRig(texture, { slim, legacy, hat, canvas }, { solid = true 
     const upper = group(shoulder, x, -4);
     const fore = group(shoulder, x, -4);
     jointed(side + 'Elbow', side + 'Arm', armW, upper, fore, false, side + 'Arm');
+    hands[side] = group(fore, 0, -5);
     shoulders[side] = shoulder;
 
     const hip = group(body, s * 2, 0);
@@ -171,9 +175,212 @@ export function buildRig(texture, { slim, legacy, hat, canvas }, { solid = true 
     root.parent = null;
     root.position.y = 0;
     root.updateMatrixWorld(true);
-    root.position.y = -new THREE.Box3().setFromObject(root, true).min.y;
+    const floor = new THREE.Box3();
+    for (const m of meshes) if (!m.userData.prop) floor.expandByObject(m, true);
+    root.position.y = -floor.min.y;
+    placeShield();
     root.parent = parent;
   }
 
-  return { root, head, meshes, apply, dispose: () => { meshes.forEach(m => m.geometry.dispose()); materials.forEach(m => m.dispose()); texture.dispose(); } };
+  // ---- things added on top of the body; replaced whenever they change ----
+  const extras = new Map(); // slot -> { holder, parts, dispose }
+
+  function clear(slot) {
+    const old = extras.get(slot);
+    if (!old) return;
+    old.holder.removeFromParent();
+    for (const part of old.parts) {
+      meshes.splice(meshes.indexOf(part), 1);
+      part.geometry.dispose();
+      part.material.dispose();
+    }
+    old.textures.forEach(t => t.dispose());
+    extras.delete(slot);
+  }
+
+  const prop = (holder, geometry, material, joint) => {
+    const m = new THREE.Mesh(geometry, material);
+    m.castShadow = m.receiveShadow = true;
+    m.userData = { joint, prop: true };
+    holder.add(m);
+    meshes.push(m);
+    return m;
+  };
+
+  // a texture made for this item, thrown away with it
+  const textureOf = image => {
+    const map = new THREE.CanvasTexture(image);
+    map.flipY = false;
+    map.magFilter = map.minFilter = THREE.NearestFilter;
+    map.generateMipmaps = false;
+    map.colorSpace = THREE.SRGBColorSpace;
+    return map;
+  };
+
+  const shape = (positions, attribute, values, size) => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute(attribute, new THREE.Float32BufferAttribute(values, size));
+    geometry.computeVertexNormals();
+    return geometry;
+  };
+
+  // flat pictures (tools, bow, your own) become solid pixels, turned upright around the grip
+  function flat(image, grip, unit) {
+    const { width, height } = image;
+    const data = image.getContext('2d').getImageData(0, 0, width, height).data;
+    const colors = Array.from({ length: width * height }, (_, i) => (data[i * 4 + 3] > 127
+      ? (data[i * 4] << 16) | (data[i * 4 + 1] << 8) | data[i * 4 + 2] : null));
+    const solidPixels = extrude({ width, height, colors }, grip);
+    const tint = new THREE.Color();
+    const geometry = shape(solidPixels.positions, 'color', solidPixels.colors.flatMap(c => tint.setHex(c).toArray()), 3);
+    geometry.rotateZ(rad(45));
+    geometry.scale(unit, unit, unit);
+    return geometry;
+  }
+
+  let shield = null; // kept upright by apply()
+
+  /** item = { type, turn, slide, size }; art = textures from your jar, or the canvas of your own picture. */
+  function setItem(side, item, art) {
+    clear(side);
+    if (shield?.side === side) shield = null;
+    if (!item || !art) return;
+    const s = side === 'r' ? -1 : 1;
+    const holder = new THREE.Group(); // at the fist
+    const aim = new THREE.Group(); // the player's angle adjustment
+    const model = new THREE.Group();
+    holder.add(aim);
+    aim.add(model);
+    model.scale.setScalar(item.size / 100);
+    const parts = [], textures = [];
+    const add = (geometry, material) => {
+      const m = prop(model, geometry, material, side + 'Elbow');
+      parts.push(m);
+      return m;
+    };
+    const solid = () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45 });
+    const mapped = (map, extra) => new THREE.MeshStandardMaterial({ map, roughness: 0.6, side: THREE.DoubleSide, alphaTest: 0.5, ...extra });
+    // upright art laid across the fist, pointing the way the fist faces, tipped up by `tilt` degrees
+    const held = tilt => {
+      aim.rotation.x = rad(-(tilt + item.turn));
+      model.rotation.set(rad(90), rad(90), 0);
+      model.position.z = item.slide / 2;
+    };
+
+    const known = ITEMS[item.type];
+    if (known?.texture) {
+      add(flat(art[known.texture], known.grip, 0.85), solid());
+      held(item.type === 'bow' ? 0 : 12);
+    } else if (item.type === 'custom') {
+      add(flat(art, [art.width * 0.22, art.height * 0.78], 13.6 / Math.max(art.width, art.height)), solid());
+      held(12);
+    } else if (item.type === 'torch') {
+      const map = textureOf(art.torch);
+      textures.push(map);
+      const stick = box(2, 8, 2, TORCH_STICK), flame = box(2, 2, 2, TORCH_FLAME);
+      add(shape(stick.positions, 'uv', stick.uvs, 2), mapped(map)).position.y = 1;
+      add(shape(flame.positions, 'uv', flame.uvs, 2), mapped(map, { emissive: '#ffffff', emissiveMap: map, emissiveIntensity: 0.9 })).position.y = 6;
+      // gripped near the bottom, standing up out of the fist
+      aim.rotation.x = rad(-(30 + item.turn));
+      model.rotation.x = rad(90);
+      model.position.z = item.slide / 2;
+    } else if (item.type === 'block') {
+      const map = textureOf(art.block);
+      textures.push(map);
+      const cube = box(6, 6, 6, BLOCK_FACES);
+      add(shape(cube.positions, 'uv', cube.uvs, 2), mapped(map));
+      // resting on top of the fist
+      model.rotation.x = rad(90);
+      model.position.set(0, item.slide / 2, 2 + (3 * item.size) / 100);
+      aim.rotation.z = rad(item.turn);
+    } else if (item.type === 'shield') {
+      const map = textureOf(art.shield_base_nopattern);
+      textures.push(map);
+      const data = boxData({ w: 12, h: 22, d: 1, origin: [0, 0], up: true, caps: ['top', 'bottom'] });
+      const geometry = shape(positions(data.verts, () => -11, 11), 'uv', data.uvs, 2);
+      add(geometry, mapped(map));
+      model.scale.multiplyScalar(0.7);
+    }
+    if (item.type === 'shield') {
+      // strapped to the outside of the forearm; apply() keeps it standing upright
+      root.add(holder);
+      shield = { side, s, holder, model, aim, item };
+    } else {
+      hands[side].add(holder);
+    }
+    extras.set(side, { holder, parts, textures });
+  }
+
+  function placeShield() {
+    if (!shield) return;
+    const { side, s, holder, model, item } = shield;
+    root.updateMatrixWorld(true);
+    const hand = hands[side];
+    const turn = hand.getWorldQuaternion(new THREE.Quaternion());
+    const away = new THREE.Vector3(s, 0, 0).applyQuaternion(turn);
+    away.y = 0;
+    if (away.lengthSq() < 0.05) away.set(0, 0, 1);
+    away.normalize();
+    const middle = hand.localToWorld(new THREE.Vector3(0, 2 + item.slide / 2, 0));
+    holder.position.copy(root.worldToLocal(middle.addScaledVector(away, armW / 2 + 0.9)));
+    const rootTurn = root.getWorldQuaternion(new THREE.Quaternion()).invert();
+    holder.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(away.x, away.z)).premultiply(rootTurn);
+    model.rotation.z = rad(item.turn);
+  }
+
+  /** cape = { mode: 'cape' | 'elytra', lift, spread } with its picture on a 64x32 canvas. */
+  function setCape(cape, image) {
+    clear('cape');
+    if (!cape || !image) return;
+    const map = new THREE.CanvasTexture(image);
+    map.flipY = false;
+    map.magFilter = map.minFilter = THREE.NearestFilter;
+    map.generateMipmaps = false;
+    map.colorSpace = THREE.SRGBColorSpace;
+    const holder = new THREE.Group();
+    holder.position.set(0, 6, -2.4);
+    waist.add(holder);
+    const parts = [];
+    const sheet = (parent, box, mirror) => {
+      const data = boxData({ ...box, up: true, caps: ['top', 'bottom'], mirror, texHeight: 32 });
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions(data.verts, () => -box.h, 0), 3));
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
+      geometry.computeVertexNormals();
+      const m = prop(parent, geometry, new THREE.MeshStandardMaterial({ map, side: THREE.DoubleSide, alphaTest: 0.5, roughness: 0.7 }), 'waist');
+      parts.push(m);
+      return m;
+    };
+    if (cape.mode === 'elytra') {
+      // old cape files have nothing in the wing area; the cape picture is used then
+      const wingPixels = image.getContext('2d').getImageData(22, 0, 24, 22).data;
+      const painted = wingPixels.some((v, i) => i % 4 === 3 && v > 127);
+      const box = painted ? { w: 10, h: 20, d: 2, origin: [22, 0] } : { w: 10, h: 16, d: 1, origin: [0, 0] };
+      for (const s of [-1, 1]) {
+        const hinge = new THREE.Group();
+        hinge.position.set(s * 4.5, 0, 0);
+        hinge.rotation.set(rad(cape.lift), 0, rad(s * cape.spread), 'ZXY');
+        holder.add(hinge);
+        const wing = sheet(hinge, box, s > 0);
+        wing.rotation.y = Math.PI; // the painted side faces backwards
+        wing.scale.x = 0.58;
+        wing.position.set(-s * 2.7, 0, -0.2 - (s > 0 ? 0.05 : 0));
+      }
+    } else {
+      holder.rotation.x = rad(cape.lift);
+      sheet(holder, { w: 10, h: 16, d: 1, origin: [0, 0] }, false).rotation.y = Math.PI;
+    }
+    extras.set('cape', { holder, parts, textures: [map] });
+  }
+
+  return {
+    root, head, meshes, apply, setItem, setCape,
+    dispose: () => {
+      for (const slot of [...extras.keys()]) clear(slot);
+      meshes.forEach(m => m.geometry.dispose());
+      materials.forEach(m => m.dispose());
+      texture.dispose();
+    },
+  };
 }

@@ -22,7 +22,9 @@ It is free, needs no account, and keeps your skin and pictures on your device.
 - Put up to four players in one picture, each with their own skin and pose.
 - Slide, turn, lift, resize, duplicate or hide each player.
 - Bend elbows, knees and the waist, and move the head, arms, legs and body.
-- Start from a preset or random pose, then save your own.
+- Start from one of 35 poses, a two-player pose or a random one, then save your own.
+- Hold a diamond sword or tool, bow, shield, torch or grass block in either hand, or your own picture turned into a 3D item.
+- Wear your cape, as a cape or as elytra wings.
 - Choose from 32 lighting looks: basic, studio, cinematic, outdoors and color.
 - Adjust brightness, light direction and color, shadows, both rim lights and an extra light.
 - Finish the picture with color grade, saturation, grain and vignette.
@@ -62,3 +64,4 @@ Active.
 
 Posecraft is not an official Minecraft product. It is not approved by or associated with Mojang or Microsoft.
 The name font is Bricolage Grotesque (SIL Open Font License).
+Item textures are Mojang's. They are copied from your own copy of Minecraft, are not part of this repository, and a build that contains them is for private use only.

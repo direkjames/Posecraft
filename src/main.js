@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { JOINTS, PRESETS, standing, clamp, mirrored, randomPose } from './pose.js';
+import { JOINTS, PRESETS, POSE_GROUPS, DUOS, stickFigure, standing, clamp, mirrored, randomPose } from './pose.js';
+import { ITEMS } from './props.js';
+import { loadTextures } from './textures.js';
 import { LIMIT, loadList, storeList } from './saved.js';
 import { fetchSkin } from './lookup.js';
 import '@fontsource/bricolage-grotesque/latin-700.css';
 import { buildRig } from './rig.js';
-import { MAX_PLAYERS, PLACE, clampPlace, freeSpot, newPlayer, snapshot, signature, bounds } from './cast.js';
+import { MAX_PLAYERS, PLACE, clampPlace, freeSpot, newPlayer, noGear, snapshot, signature, bounds } from './cast.js';
 import { readSkin, skinTexture, placeholderSkin } from './skin.js';
 import { createStudio } from './studio.js';
 import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from './presets.js';
 import { SHOTS, SIDES, HEIGHTS, LENSES, SHAPES, pictureSize, cleanCamera } from './camera.js';
-import { MAX_FILE, VERSION, parse, cleanScene, cleanBackup, backup, conflicts, merge } from './scene.js';
+import { MAX_FILE, VERSION, cleanGear, parse, cleanScene, cleanBackup, backup, conflicts, merge } from './scene.js';
 import { readScene, writeScene } from './store.js';
 import './style.css';
 
@@ -110,6 +112,24 @@ let selected = 'rElbow';
 let limited = true;
 let nextId = 1;
 
+// decoded copies of the pictures stored inside items and capes, by their data URL
+const pictures = new Map();
+
+/** Reads a small PNG into a canvas and remembers it. Throws with a message for the player. */
+async function addPicture(url, fits, wrong) {
+  if (!pictures.has(url)) {
+    let image;
+    try { image = await imageFrom(url); } catch { throw new Error('That PNG could not be opened. Try another file.'); }
+    if (!fits(image)) throw new Error(wrong);
+    pictures.set(url, scaled(image, image.width, image.height));
+  }
+}
+const capeFits = image => image.width === 64 && image.height === 32;
+const itemFits = image => image.width <= 64 && image.height <= 64;
+
+// textures copied from your jar; null until loaded (or when they are missing)
+let art = null;
+
 /** Builds, moves and poses the 3D objects so they match the cast. */
 function refresh() {
   for (const p of players) {
@@ -120,11 +140,24 @@ function refresh() {
     if (p.built?.skin !== p.skin || p.built.solid !== p.solid) {
       if (p.rig) { p.holder.remove(p.rig.root); p.rig.dispose(); }
       p.rig = buildRig(skinTexture(p.skin.canvas), p.skin, { solid: p.solid });
-      for (const mesh of p.rig.meshes) mesh.userData.player = p.id;
       p.holder.add(p.rig.root);
       p.built = { skin: p.skin, solid: p.solid };
       p.posed = null;
     }
+    for (const side of ['r', 'l']) {
+      const item = p.items[side], key = JSON.stringify(item);
+      if (p.built[side] !== key) {
+        p.rig.setItem(side, item, item?.type === 'custom' ? pictures.get(item.png) : art);
+        p.built[side] = key;
+        p.posed = null; // the shield is placed while posing
+      }
+    }
+    const cape = JSON.stringify(p.cape);
+    if (p.built.cape !== cape) {
+      p.rig.setCape(p.cape, p.cape && pictures.get(p.cape.png));
+      p.built.cape = cape;
+    }
+    for (const mesh of p.rig.meshes) mesh.userData.player = p.id;
     p.holder.position.set(p.x, p.lift, p.z);
     p.holder.rotation.y = THREE.MathUtils.degToRad(p.turn);
     p.holder.scale.setScalar(p.size / 100);
@@ -187,6 +220,8 @@ function showPlayer() {
     $(`#${input.id}-out`).textContent = `${input.value}${input.dataset.unit}`;
   }
   select(selected);
+  showGear();
+  showPartners();
 }
 
 function setActive(i) {
@@ -199,7 +234,7 @@ function setActive(i) {
 function addPlayer(from) {
   if (players.length >= MAX_PLAYERS) return;
   const values = from
-    ? { skin: from.skin, solid: from.solid, pose: structuredClone(from.pose), turn: from.turn, size: from.size, lift: from.lift }
+    ? { ...structuredClone({ items: from.items, cape: from.cape }), skin: from.skin, solid: from.solid, pose: structuredClone(from.pose), turn: from.turn, size: from.size, lift: from.lift }
     : { skin: sample0, pose: standing() };
   let number = 1;
   while (players.some(p => p.name === `Player ${number}`)) number++;
@@ -333,7 +368,7 @@ function hit(e) {
   const meshes = players.filter(p => !p.hidden).flatMap(p => p.rig.meshes);
   // skip see-through pixels of the outer layer
   return ray.intersectObjects(meshes, false).find(h => {
-    if (!h.object.material.alphaTest) return true;
+    if (!h.object.material.alphaTest || h.object.userData.prop) return true;
     const { canvas: image } = players.find(p => p.id === h.object.userData.player).skin;
     const x = Math.min(63, Math.floor(h.uv.x * 64)), y = Math.min(image.height - 1, Math.floor(h.uv.y * image.height));
     return image.getContext('2d').getImageData(x, y, 1, 1).data[3] > 127;
@@ -833,7 +868,173 @@ function usePose(next) {
   setPose(structuredClone(next));
   commit();
 }
-for (const b of document.querySelectorAll('[data-pose]')) b.onclick = () => usePose(PRESETS[b.dataset.pose]);
+let poseGroup = 'Basic';
+
+function poseButton(name, pose, onclick) {
+  const button = Object.assign(document.createElement('button'), { type: 'button', onclick });
+  button.dataset.pose = name;
+  button.innerHTML = `<svg viewBox="0 0 36 44" aria-hidden="true"><path d="${stickFigure(pose)}"/></svg><span></span>`;
+  button.lastChild.textContent = name;
+  return button;
+}
+
+function showPoses(group) {
+  poseGroup = group;
+  pressed('[data-pose-group]', b => b.dataset.poseGroup === group);
+  $('#poses').replaceChildren(...(group === 'Duo'
+    ? Object.entries(DUOS).map(([name, duo]) => poseButton(name, duo.poses[0], () => useDuo(duo)))
+    : Object.keys(POSE_GROUPS[group]).map(name => poseButton(name, PRESETS[name], () => usePose(PRESETS[name])))));
+  showPartners();
+}
+
+function showPartners() {
+  const duo = poseGroup === 'Duo';
+  $('#duo-row').hidden = !duo;
+  if (!duo) return;
+  const others = players.map((p, i) => [p, i]).filter(([, i]) => i !== active);
+  const before = $('#partner').value;
+  $('#partner').replaceChildren(...others.map(([p]) => new Option(p.name, p.id)));
+  if (others.some(([p]) => String(p.id) === before)) $('#partner').value = before;
+  $('#partner').disabled = !others.length;
+  $('#add-partner').hidden = !!others.length;
+  for (const b of document.querySelectorAll('#poses button')) b.disabled = !others.length;
+}
+
+function useDuo({ gap, turn, poses }) {
+  const first = me(), second = players.find(p => String(p.id) === $('#partner').value);
+  if (!second) return;
+  // they stay around the middle of where they stood
+  const x = clampPlace('x', (first.x + second.x) / 2), z = clampPlace('z', (first.z + second.z) / 2);
+  [first, second].forEach((p, i) => {
+    Object.assign(p, { pose: structuredClone(poses[i]), turn: turn[i], z, x: clampPlace('x', x + (i ? gap : -gap) / 2), hidden: false });
+  });
+  refresh();
+  showCast();
+  showPlayer();
+  commit();
+  frameShot('full');
+}
+
+for (const group of [...Object.keys(POSE_GROUPS), 'Duo']) {
+  const button = Object.assign(document.createElement('button'), { type: 'button', textContent: group, onclick: () => showPoses(group) });
+  button.dataset.poseGroup = group;
+  $('#pose-groups').append(button);
+}
+$('#add-partner').onclick = () => {
+  const first = active;
+  addPlayer();
+  setActive(first);
+};
+
+// ---- items ----
+let hand = 'r';
+const itemChoices = [['none', 'None'], ...Object.entries(ITEMS).map(([key, i]) => [key, i.label]), ['custom', 'Your own…']];
+choices('#items', itemChoices, 'item', type => {
+  if (type === 'custom') $('#item-file').click();
+  else setItem(type === 'none' ? null : { type });
+});
+loadTextures().catch(e => { console.warn(e); return null; }).then(found => {
+  art = found;
+  if (!art) $('#item-msg').textContent = 'Item textures are missing. Run "npm run textures" in the project, then reload.';
+  for (const p of players) if (p.built) p.built.r = p.built.l = null;
+  refresh();
+});
+
+function setItem(change) {
+  me().items = { ...me().items, [hand]: change && { turn: 0, slide: 0, size: 100, ...change } };
+  refresh();
+  showGear();
+  commit();
+}
+
+for (const b of document.querySelectorAll('[data-hand]')) {
+  b.onclick = () => {
+    hand = b.dataset.hand;
+    pressed('[data-hand]', x => x === b);
+    showGear();
+  };
+}
+for (const key of ['turn', 'slide', 'size']) {
+  $(`#i-${key}`).oninput = e => {
+    me().items[hand][key] = Number(e.target.value);
+    showGear();
+    refresh();
+  };
+  $(`#i-${key}`).onchange = commit;
+}
+
+const urlOf = file => new Promise((resolve, reject) => {
+  if (file.type !== 'image/png' || file.size > 140_000) {
+    reject(new Error('Choose a PNG smaller than 140 KB.'));
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(new Error('That file could not be read.'));
+  reader.readAsDataURL(file);
+});
+
+// reads the chosen picture, checks it, then hands over its data URL
+function onPicture(input, message, fits, wrong, use) {
+  $(input).onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const url = await urlOf(file);
+      await addPicture(url, fits, wrong);
+      use(url);
+      $(message).textContent = `Loaded ${file.name}.`;
+    } catch (error) {
+      $(message).textContent = error.message;
+    }
+  };
+}
+onPicture('#item-file', '#item-msg', itemFits, 'Items can be up to 64×64 pixels.', png => setItem({ type: 'custom', png }));
+
+// ---- cape ----
+function setCape(change) {
+  me().cape = change && { mode: 'cape', lift: 12, spread: 30, ...me().cape, ...change };
+  refresh();
+  showGear();
+  commit();
+}
+$('#cape-load').onclick = () => $('#cape-file').click();
+$('#cape-remove').onclick = () => setCape(null);
+onPicture('#cape-file', '#cape-msg', capeFits, 'Capes are 64×32 pixels.', png => setCape({ png }));
+for (const b of document.querySelectorAll('[data-cape]')) b.onclick = () => setCape({ mode: b.dataset.cape });
+for (const key of ['lift', 'spread']) {
+  $(`#c-${key}`).oninput = e => {
+    me().cape[key] = Number(e.target.value);
+    showGear();
+    refresh();
+  };
+  $(`#c-${key}`).onchange = commit;
+}
+
+// the Gear tab shows the selected player's things
+function showGear() {
+  const p = me();
+  const item = p.items[hand];
+  pressed('[data-item]', b => b.dataset.item === (item?.type ?? 'none'));
+  $('#item-rows').hidden = !item;
+  if (item) {
+    for (const [key, unit] of [['turn', '°'], ['slide', ''], ['size', '%']]) {
+      $(`#i-${key}`).value = item[key];
+      $(`#i-${key}-out`).textContent = `${item[key]}${unit}`;
+    }
+  }
+  $('#cape-rows').hidden = $('#cape-remove').hidden = !p.cape;
+  if (p.cape) {
+    pressed('[data-cape]', b => b.dataset.cape === p.cape.mode);
+    $('#spread-row').hidden = p.cape.mode !== 'elytra';
+    for (const key of ['lift', 'spread']) {
+      $(`#c-${key}`).value = p.cape[key];
+      $(`#c-${key}-out`).textContent = `${p.cape[key]}°`;
+    }
+  }
+}
+showPoses('Basic');
 $('#random').onclick = () => usePose(randomPose());
 
 let storage = null;
@@ -962,7 +1163,7 @@ function capture() {
       skins.push({ png: dataUrl(p.skin.canvas, 'image/png'), slim: p.skin.slim });
     }
     const { name, solid, hidden, x, z, lift, turn, size: scale, pose } = p;
-    return { name, skin: index, solid, hidden, pose, x, z, lift, turn, size: scale };
+    return { name, skin: index, solid, hidden, pose, ...cleanGear(p), x, z, lift, turn, size: scale };
   });
   return {
     app: 'posecraft', type: 'scene', version: VERSION, skins, players: list, active, look: lookName,
@@ -981,6 +1182,12 @@ async function applyScene(next) {
     return { ...skin, slim: !skin.legacy && s.slim };
   }));
   const picture = next.photo ? await imageFrom(next.photo) : null;
+  for (const p of next.players) {
+    for (const item of Object.values(p.items)) {
+      if (item?.type === 'custom') await addPicture(item.png, itemFits, 'That scene file is damaged.');
+    }
+    if (p.cape) await addPicture(p.cape.png, capeFits, 'That scene file is damaged.');
+  }
 
   $('#msg').textContent = ''; // whatever it said was about the scene being replaced
   players.forEach(discard);

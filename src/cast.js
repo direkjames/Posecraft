@@ -14,15 +14,17 @@ export function freeSpot(players) {
   return SPOTS.find(x => players.every(p => Math.hypot(p.x - x, p.z) >= 10)) ?? SPOTS.at(-1);
 }
 
+export const noGear = () => ({ items: { r: null, l: null }, cape: null });
+
 export function newPlayer(id, values) {
-  return { id, name: `Player ${id}`, x: 0, z: 0, lift: 0, turn: 0, size: 100, hidden: false, solid: true, ...values };
+  return { id, name: `Player ${id}`, x: 0, z: 0, lift: 0, turn: 0, size: 100, hidden: false, solid: true, ...noGear(), ...values };
 }
 
 // only what describes the scene, never the 3D objects built from it
-const FIELDS = ['id', 'name', 'skin', 'solid', 'pose', 'x', 'z', 'lift', 'turn', 'size', 'hidden'];
+const FIELDS = ['id', 'name', 'skin', 'solid', 'pose', 'x', 'z', 'lift', 'turn', 'size', 'hidden', 'items', 'cape'];
 
 export const snapshot = players => players.map(p => Object.fromEntries(
-  FIELDS.map(k => [k, k === 'pose' ? structuredClone(p.pose) : p[k]]),
+  FIELDS.map(k => [k, k !== 'skin' && typeof p[k] === 'object' ? structuredClone(p[k]) : p[k]]),
 ));
 
 const skinIds = new WeakMap();

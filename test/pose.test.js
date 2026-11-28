@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boxData, jointData, jointPositions, miter, positions, swing, trimmed, voxelize } from '../src/geometry.js';
-import { standing, mirrored, clamp, sanitize, JOINTS, PRESETS, randomPose } from '../src/pose.js';
+import { DUOS, POSE_GROUPS, stickFigure, standing, mirrored, clamp, sanitize, JOINTS, PRESETS, randomPose } from '../src/pose.js';
 import { loadList, storeList } from '../src/saved.js';
 import { cleanCamera, pictureSize, SHAPES } from '../src/camera.js';
 import { readAnswer } from '../src/lookup.js';
-import { RANGES, VERSION, cleanScene, cleanBackup, backup, conflicts, merge, parse } from '../src/scene.js';
+import { RANGES, ITEM_RANGES, CAPE_RANGES, VERSION, cleanGear, cleanScene, cleanBackup, backup, conflicts, merge, parse } from '../src/scene.js';
 import { MAX_PLAYERS, bounds, clampPlace, freeSpot, newPlayer, snapshot, signature } from '../src/cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from '../src/presets.js';
 import { readFileSync } from 'node:fs';
+import { ITEMS, TORCH_FLAME, TORCH_STICK, BLOCK_FACES, extrude, box } from '../src/props.js';
 
 const close = (a, b, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-5, `${what}: ${a} vs ${b}`));
 
@@ -121,7 +122,8 @@ test('3D outer layer faces all point outward, above and below a joint', () => {
 test('preset poses stay inside the joint limits', () => {
   for (const [name, pose] of Object.entries(PRESETS)) {
     for (const [joint, values] of Object.entries(pose)) {
-      for (const [key, v] of Object.entries(values)) assert.equal(clamp(joint, key, v), v, `${name} ${joint}.${key}`);
+      // flying and falling tip the whole body further than the slider limits
+      for (const [key, v] of Object.entries(values)) assert.equal(clamp(joint, key, v, joint !== 'body'), v, `${name} ${joint}.${key}`);
     }
   }
   assert.equal(Object.keys(PRESETS.Stand).length, Object.keys(JOINTS).length);
@@ -227,7 +229,12 @@ test('players: new ones find room, bounds cover them, and undo sees real changes
 const goodScene = () => ({
   app: 'posecraft', type: 'scene', version: VERSION,
   skins: [{ png: 'data:image/png;base64,iVBORw0KGgo=', slim: true }],
-  players: [{ name: 'A', skin: 0, solid: true, hidden: false, pose: PRESETS.Run, x: 5, z: -3, lift: 2, turn: 40, size: 120 }],
+  players: [{
+    name: 'A', skin: 0, solid: true, hidden: false, pose: PRESETS.Run,
+    items: { r: { type: 'sword', turn: 10, slide: 1, size: 120 }, l: { type: 'custom', png: 'data:image/png;base64,iVBORw0KGgo=', turn: 0, slide: 0, size: 100 } },
+    cape: { png: 'data:image/png;base64,iVBORw0KGgo=', mode: 'elytra', lift: 20, spread: 45 },
+    x: 5, z: -3, lift: 2, turn: 40, size: 120,
+  }],
   active: 0, lights: { ...DEFAULT_LOOK, strength: 150, color: '#123456' }, look: 'golden', background: 'sky', custom: ['#000000', '#ffffff'],
   photo: null, blur: 30, floor: false, focus: [1, 2, 3], size: 2160,
   camera: { position: [0, 20, 90], target: [0, 17, 0], lens: 85, roll: 0, blur: 0, focus: 0, shape: '1:1' },
@@ -282,4 +289,47 @@ test('backups import without losing anything unasked', () => {
   const full = Array.from({ length: 50 }, (_, i) => ({ name: `p${i}`, pose: PRESETS.Run }));
   assert.equal(merge(full, [{ name: 'new', pose: PRESETS.Sit }], 'both').skipped, 1);
   assert.throws(() => cleanBackup(goodScene()), /scene/);
+});
+
+test('items: solid pixels around the grip, and boxes with sensible texture areas', () => {
+  assert.equal(extrude({ width: 1, height: 1, colors: [1] }).positions.length / 3, 36);
+  // two neighbours share no inner faces
+  assert.equal(extrude({ width: 2, height: 1, colors: [1, 2] }).positions.length / 3, 60);
+  assert.equal(extrude({ width: 1, height: 2, colors: [1, 2] }).positions.length / 3, 60);
+  // the grip pixel ends up at the origin
+  const { positions: p } = extrude({ width: 4, height: 4, colors: Array(16).fill(1) }, [1, 3]);
+  const range = k => { const v = p.filter((_, i) => i % 3 === k); return [Math.min(...v), Math.max(...v)]; };
+  assert.deepEqual([range(0), range(1)], [[-1, 3], [-1, 3]]);
+  for (const rects of [TORCH_FLAME, TORCH_STICK, BLOCK_FACES]) {
+    const shape = box(2, 8, 2, rects);
+    assert.equal(shape.positions.length / 3, 36);
+    assert.equal(shape.uvs.length / 2, 36);
+    assert.ok(shape.uvs.every(v => v >= 0 && v <= 1));
+  }
+  assert.deepEqual(Object.keys(ITEMS), ['sword', 'pickaxe', 'axe', 'shovel', 'bow', 'shield', 'torch', 'block']);
+});
+
+test('pose groups, duos and their drawings are complete', () => {
+  const names = Object.values(POSE_GROUPS).flatMap(Object.keys);
+  assert.ok(names.length >= 30);
+  assert.equal(new Set(names).size, names.length);
+  for (const name of names) assert.match(stickFigure(PRESETS[name]), /^M[\d. -]+L/, name);
+  assert.ok(!stickFigure(PRESETS.Flying).includes('NaN'));
+  for (const duo of Object.values(DUOS)) assert.equal(duo.poses.length, 2);
+});
+
+test('gear from a file is checked; scenes without it still open', () => {
+  const none = cleanGear({});
+  assert.deepEqual(none, { items: { r: null, l: null }, cape: null });
+  const bad = cleanGear({ items: { r: { type: 'toString' }, l: { type: 'custom', png: 'https://example.com/x.png' } }, cape: { png: 'javascript:1' } });
+  assert.deepEqual(bad, none);
+  const old = goodScene();
+  delete old.players[0].items;
+  delete old.players[0].cape;
+  old.players[0].face = { expression: 'wink' }; // from before expressions were removed
+  assert.deepEqual(cleanScene(old).players[0].items, none.items);
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [prefix, ranges] of [['i', ITEM_RANGES], ['c', CAPE_RANGES]]) {
+    for (const [key, [min, max]] of Object.entries(ranges)) assert.ok(html.includes(`id="${prefix}-${key}" type="range" min="${min}" max="${max}"`), key);
+  }
 });
