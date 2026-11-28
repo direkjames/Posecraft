@@ -17,6 +17,8 @@ npm run build
 | `src/presets.js` | Lighting looks and backgrounds |
 | `src/pose.js` | Joint limits and preset poses |
 | `src/camera.js` | Shot sizes, angles, lenses, picture shapes |
+| `src/scene.js` | Scene and backup files, checking and merging |
+| `src/store.js` | Autosave storage |
 | `src/cast.js` | Players, their positions, undo snapshots |
 | `src/saved.js` | Saved poses and cameras |
 | `src/lookup.js` | Username to skin |

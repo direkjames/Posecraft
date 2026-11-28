@@ -8,8 +8,10 @@ import { buildRig } from './rig.js';
 import { MAX_PLAYERS, PLACE, clampPlace, freeSpot, newPlayer, snapshot, signature, bounds } from './cast.js';
 import { readSkin, skinTexture, placeholderSkin } from './skin.js';
 import { createStudio } from './studio.js';
-import { BACKGROUNDS, GROUPS, LIGHTS } from './presets.js';
+import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from './presets.js';
 import { SHOTS, SIDES, HEIGHTS, LENSES, SHAPES, pictureSize, cleanCamera } from './camera.js';
+import { MAX_FILE, VERSION, parse, cleanScene, cleanBackup, backup, conflicts, merge } from './scene.js';
+import { readScene, writeScene } from './store.js';
 import './style.css';
 
 const $ = s => document.querySelector(s);
@@ -70,6 +72,7 @@ function headCentre() {
 
 function render() {
   dirty = true;
+  scheduleSave();
   if (!running && !busy) { running = true; requestAnimationFrame(loop); }
 }
 
@@ -198,7 +201,9 @@ function addPlayer(from) {
   const values = from
     ? { skin: from.skin, solid: from.solid, pose: structuredClone(from.pose), turn: from.turn, size: from.size, lift: from.lift }
     : { skin: sample0, pose: standing() };
-  players.push(newPlayer(nextId++, { ...values, x: freeSpot(players) }));
+  let number = 1;
+  while (players.some(p => p.name === `Player ${number}`)) number++;
+  players.push(newPlayer(nextId++, { ...values, name: `Player ${number}`, x: freeSpot(players) }));
   active = players.length - 1;
   refresh();
   setActive(active);
@@ -721,7 +726,10 @@ function showGroup(group) {
   for (const b of document.querySelectorAll('[data-light]')) b.hidden = LIGHTS[b.dataset.light].group !== group;
 }
 
+let lookName = 'golden';
+
 function setLightPreset(name) {
+  lookName = name;
   lights = { ...LIGHTS[name] };
   pressed('[data-light]', b => b.dataset.light === name);
   showGroup(lights.group);
@@ -769,6 +777,12 @@ for (const b of document.querySelectorAll('[data-size]')) {
   b.onclick = () => { size = Number(b.dataset.size); pressed('[data-size]', x => x === b); };
 }
 
+function download(blob, name) {
+  const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
 async function takePicture() {
   if (busy) return;
   const [width, height] = pictureSize(shape, size);
@@ -799,10 +813,9 @@ async function takePicture() {
     studio.present();
     const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
     if (!blob) throw new Error('blob');
-    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `posecraft-${width}x${height}.png` });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-    status.textContent = `Saved ${link.download} to your downloads.`;
+    const name = `posecraft-${width}x${height}.png`;
+    download(blob, name);
+    status.textContent = `Saved ${name} to your downloads.`;
   } catch (e) {
     console.warn(e);
     status.textContent = 'The picture could not be made at this size. Try a smaller one.';
@@ -846,14 +859,17 @@ function savedList({ kind, noun, list, form, input, message, current, use }) {
   }
 
   function keep(next, text) {
+    let stored = true;
     try {
       storeList(storage, kind, next);
       items = next;
       say(text);
     } catch {
+      stored = false;
       say(`This browser would not store the ${noun}. Private windows often block it.`);
     }
     show();
+    return stored;
   }
 
   $(form).onsubmit = e => {
@@ -868,29 +884,36 @@ function savedList({ kind, noun, list, form, input, message, current, use }) {
     $(input).value = '';
   };
   show();
+  return { get: () => items, set: next => keep(next, '') };
 }
 
-savedList({
+function currentCamera() {
+  return cleanCamera({
+    position: camera.position.toArray(), target: orbit.target.toArray(), lens: Number($('#lens').value),
+    roll: studio.view.roll, blur: studio.view.blur, focus: studio.view.shift, shape,
+  });
+}
+
+const savedPoses = savedList({
   kind: 'pose', noun: 'pose', list: '#saved', form: '#save', input: '#pose-name', message: '#pose-msg',
   current: () => structuredClone(me().pose), use: usePose,
 });
-savedList({
+const savedCameras = savedList({
   kind: 'camera', noun: 'camera', list: '#cameras', form: '#save-camera', input: '#camera-name', message: '#camera-msg',
-  current: () => cleanCamera({
-    position: camera.position.toArray(), target: orbit.target.toArray(), lens: Number($('#lens').value),
-    roll: studio.view.roll, blur: studio.view.blur, focus: studio.view.shift, shape,
-  }),
-  use: saved => {
-    setShape(saved.shape);
-    setLens(saved.lens);
-    setRoll(saved.roll);
-    setBlur(saved.blur, saved.focus);
-    orbit.target.fromArray(saved.target);
-    camera.position.fromArray(saved.position);
-    orbit.update();
-    render();
-  },
+  current: currentCamera,
+  use: useCamera,
 });
+
+function useCamera(saved) {
+  setShape(saved.shape);
+  setLens(saved.lens);
+  setRoll(saved.roll);
+  setBlur(saved.blur, saved.focus);
+  orbit.target.fromArray(saved.target);
+  camera.position.fromArray(saved.position);
+  orbit.update();
+  render();
+}
 
 // ---- username lookup ----
 $('#lookup').onsubmit = async e => {
@@ -916,6 +939,204 @@ for (const b of document.querySelectorAll('[data-show]')) {
     $('main').dataset.tab = b.dataset.show;
     pressed('[data-show]', x => x === b);
   };
+}
+
+// ---- scenes, autosave and backups ----
+let ready = false; // nothing is autosaved until the old scene has been read
+let saveTimer = 0;
+let lastSaved = '';
+const dataUrls = new WeakMap(); // encoding a picture again on every change would be slow
+
+function dataUrl(image, type) {
+  if (!dataUrls.has(image)) dataUrls.set(image, image.toDataURL(type, 0.92));
+  return dataUrls.get(image);
+}
+
+function capture() {
+  const skins = [];
+  const found = [];
+  const list = players.map(p => {
+    let index = found.indexOf(p.skin);
+    if (index < 0) {
+      index = found.push(p.skin) - 1;
+      skins.push({ png: dataUrl(p.skin.canvas, 'image/png'), slim: p.skin.slim });
+    }
+    const { name, solid, hidden, x, z, lift, turn, size: scale, pose } = p;
+    return { name, skin: index, solid, hidden, pose, x, z, lift, turn, size: scale };
+  });
+  return {
+    app: 'posecraft', type: 'scene', version: VERSION, skins, players: list, active, look: lookName,
+    lights: Object.fromEntries(Object.keys(DEFAULT_LOOK).map(key => [key, lights[key]])),
+    background: backgroundName, custom: [...BACKGROUNDS.custom.colors], photo: photo ? dataUrl(photo, 'image/jpeg') : null,
+    blur: Number($('#blur').value), floor: floor.visible, camera: currentCamera(), focus: focusPoint?.toArray() ?? null, size,
+  };
+}
+
+const imageFrom = async url => createImageBitmap(await (await fetch(url)).blob());
+
+/** Replaces everything with a cleaned scene. Every picture is decoded first, so a bad one changes nothing. */
+async function applyScene(next) {
+  const skins = await Promise.all(next.skins.map(async s => {
+    const skin = await readSkin(await (await fetch(s.png)).blob());
+    return { ...skin, slim: !skin.legacy && s.slim };
+  }));
+  const picture = next.photo ? await imageFrom(next.photo) : null;
+
+  $('#msg').textContent = ''; // whatever it said was about the scene being replaced
+  players.forEach(discard);
+  players = next.players.map(p => newPlayer(nextId++, { ...p, skin: skins[p.skin], pose: structuredClone(p.pose) }));
+  active = next.active;
+  refresh();
+  setActive(active);
+  history.length = 0;
+  committed = snapshot(players);
+  $('#undo').disabled = true;
+
+  photo = picture ? scaled(picture, picture.width, picture.height) : null;
+  // keep the file's own bytes: compressing again on every reload would wear the picture down
+  if (photo) dataUrls.set(photo, next.photo);
+  $('#blur').value = next.blur;
+  $('#blur-out').textContent = `${next.blur}%`;
+  BACKGROUNDS.custom.colors.splice(0, 2, ...next.custom);
+  $('#bg-a').value = next.custom[0];
+  $('#bg-b').value = next.custom[1];
+  document.querySelector('[data-bg=custom] .chip').style.background = gradient(next.custom);
+
+  lookName = Object.hasOwn(LIGHTS, next.look) ? next.look : null;
+  lights = { ...next.lights };
+  pressed('[data-light]', b => b.dataset.light === lookName);
+  showGroup(LIGHTS[lookName]?.group ?? GROUPS[0]);
+  showLights();
+  setBackground(next.background);
+
+  floor.visible = $('#floor').checked = next.floor;
+  size = next.size;
+  pressed('[data-size]', b => Number(b.dataset.size) === size);
+  focusPoint = next.focus ? new THREE.Vector3().fromArray(next.focus) : null;
+  useCamera(next.camera);
+  coverBackground();
+  blurPhoto();
+}
+
+async function autosave() {
+  if (!ready || busy || drag) return;
+  const scene = capture();
+  const string = JSON.stringify(scene);
+  if (string === lastSaved) return;
+  try {
+    await writeScene('auto', scene);
+    lastSaved = string;
+  } catch (e) {
+    console.warn(e);
+    $('#file-msg').textContent = 'This browser is not keeping your scene. Save a scene file before you leave.';
+  }
+}
+
+function scheduleSave() {
+  if (!ready) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(autosave, 800);
+}
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') autosave(); });
+
+// keeps the scene about to be replaced, so it can be brought back
+async function replaceScene(next, message) {
+  const before = capture();
+  await applyScene(next);
+  try {
+    await writeScene('previous', before);
+    $('#restore-scene').disabled = false;
+    $('#file-msg').textContent = message;
+  } catch {
+    $('#file-msg').textContent = `${message} The scene before it could not be kept.`;
+  }
+  scheduleSave();
+}
+
+const saveFile = (data, name) => {
+  download(new Blob([JSON.stringify(data)], { type: 'application/json' }), name);
+  $('#file-msg').textContent = `Saved ${name} to your downloads.`;
+};
+
+// wraps a file handler: reads the chosen file and reports anything wrong with it
+function onFile(input, handle) {
+  $(input).onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      if (file.size > MAX_FILE) throw new Error('That file is too big to be a Posecraft file.');
+      await handle(parse(await file.text()));
+    } catch (error) {
+      console.warn(error);
+      $('#file-msg').textContent = error.message;
+    }
+  };
+}
+
+$('#save-scene').onclick = () => saveFile(capture(), 'posecraft-scene.json');
+$('#open-scene').onclick = () => $('#scene-file').click();
+onFile('#scene-file', data => replaceScene(cleanScene(data), 'Scene opened.'));
+
+let blank; // the scene the app starts with
+$('#new-scene').onclick = () => replaceScene(blank, 'Started a new scene. Restore previous brings the old one back.');
+$('#restore-scene').onclick = async () => {
+  try {
+    await replaceScene(cleanScene(await readScene('previous')), 'Brought the previous scene back.');
+  } catch (error) {
+    console.warn(error);
+    $('#file-msg').textContent = 'The previous scene could not be read.';
+  }
+};
+
+$('#export-backup').onclick = () => saveFile(backup(savedPoses.get(), savedCameras.get()), 'posecraft-backup.json');
+$('#import-backup').onclick = () => $('#backup-file').click();
+
+function askAbout(names) {
+  const dialog = $('#clash');
+  $('#clash-names').textContent = names.join(', ');
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
+}
+
+onFile('#backup-file', async data => {
+  const incoming = cleanBackup(data);
+  const parts = [[savedPoses, incoming.poses], [savedCameras, incoming.cameras]];
+  const names = parts.flatMap(([list, items]) => conflicts(list.get(), items));
+  const mode = names.length ? await askAbout(names) : 'skip';
+  if (!mode) {
+    $('#file-msg').textContent = 'Import cancelled. Nothing changed.';
+    return;
+  }
+  const total = { added: 0, replaced: 0, skipped: 0 };
+  for (const [list, items] of parts) {
+    const result = merge(list.get(), items, mode);
+    if (!list.set(result.list)) throw new Error('This browser would not store the import. Private windows often block it.');
+    for (const key in total) total[key] += result[key];
+  }
+  $('#file-msg').textContent = `Imported: ${total.added} added, ${total.replaced} replaced, ${total.skipped} skipped.`;
+});
+
+async function restoreAutosave() {
+  blank = capture();
+  try {
+    const stored = await readScene('auto');
+    $('#restore-scene').disabled = !(await readScene('previous'));
+    if (stored) {
+      try {
+        await applyScene(cleanScene(stored));
+      } catch (error) {
+        console.warn(error);
+        await writeScene('broken', stored); // set aside, never silently overwritten
+        $('#file-msg').textContent = 'Your last scene could not be restored, so this is a new one.';
+      }
+    }
+  } catch (e) {
+    console.warn(e);
+    $('#file-msg').textContent = 'This browser is not keeping your scene. Save a scene file before you leave.';
+  }
+  ready = true;
 }
 
 // ---- offline support ----
@@ -947,4 +1168,5 @@ setActive(0);
 committed = snapshot(players);
 setShape('16:9');
 fullBody();
+restoreAutosave();
 $('#undo').disabled = true;

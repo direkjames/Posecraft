@@ -31,6 +31,8 @@ It is free, needs no account, and keeps your skin and pictures on your device.
 - Frame with six shot sizes, side and height angles, and lenses from 14 to 200 mm.
 - Tilt the camera, add depth of field and tap what should stay sharp, and line things up with a thirds grid.
 - Save your favorite camera setups.
+- Your scene is kept as you work. Save it to a file to move it or share it, skins included.
+- Back up saved poses and cameras, and import them without overwriting anything unasked.
 - Save a PNG in 16:9, 4:3, 1:1, 4:5 or 9:16, up to 4K.
 - Works on computers and phones, can be installed, and opens without internet.
 

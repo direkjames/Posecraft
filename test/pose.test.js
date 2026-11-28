@@ -5,6 +5,7 @@ import { standing, mirrored, clamp, sanitize, JOINTS, PRESETS, randomPose } from
 import { loadList, storeList } from '../src/saved.js';
 import { cleanCamera, pictureSize, SHAPES } from '../src/camera.js';
 import { readAnswer } from '../src/lookup.js';
+import { RANGES, VERSION, cleanScene, cleanBackup, backup, conflicts, merge, parse } from '../src/scene.js';
 import { MAX_PLAYERS, bounds, clampPlace, freeSpot, newPlayer, snapshot, signature } from '../src/cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from '../src/presets.js';
 import { readFileSync } from 'node:fs';
@@ -221,4 +222,64 @@ test('players: new ones find room, bounds cover them, and undo sees real changes
   cast[0].pose.head.turn = 0;
   cast[1].skin = {};
   assert.notEqual(signature(snapshot(cast)), signature(before));
+});
+
+const goodScene = () => ({
+  app: 'posecraft', type: 'scene', version: VERSION,
+  skins: [{ png: 'data:image/png;base64,iVBORw0KGgo=', slim: true }],
+  players: [{ name: 'A', skin: 0, solid: true, hidden: false, pose: PRESETS.Run, x: 5, z: -3, lift: 2, turn: 40, size: 120 }],
+  active: 0, lights: { ...DEFAULT_LOOK, strength: 150, color: '#123456' }, look: 'golden', background: 'sky', custom: ['#000000', '#ffffff'],
+  photo: null, blur: 30, floor: false, focus: [1, 2, 3], size: 2160,
+  camera: { position: [0, 20, 90], target: [0, 17, 0], lens: 85, roll: 0, blur: 0, focus: 0, shape: '1:1' },
+});
+
+test('a good scene comes through unchanged', () => {
+  const scene = goodScene();
+  assert.deepEqual(cleanScene(JSON.parse(JSON.stringify(scene))), scene);
+});
+
+test('bad or hostile scene files are refused', () => {
+  const broken = [
+    s => { s.app = 'other'; }, s => { s.type = 'backup'; }, s => { s.version = 99; }, s => { s.players = []; },
+    s => { s.players = Array(5).fill(s.players[0]); }, s => { s.players[0].skin = 3; }, s => { s.camera = null; },
+    s => { s.skins[0].png = 'https://example.com/skin.png'; }, s => { s.skins[0].png = 'data:text/html;base64,PGI+'; },
+    s => { s.skins[0].png = 'data:image/png;base64,' + 'A'.repeat(200_000); },
+  ];
+  for (const [i, spoil] of broken.entries()) {
+    const scene = goodScene();
+    spoil(scene);
+    assert.throws(() => cleanScene(scene), Error, `case ${i}`);
+  }
+  for (const junk of [null, 5, 'text', []]) assert.throws(() => cleanScene(junk));
+  assert.throws(() => parse('{not json'), /damaged/);
+  const odd = goodScene();
+  Object.assign(odd.lights, { strength: 1e9, color: 'url(x)', extra: 'yes' });
+  Object.assign(odd, { background: 'toString', photo: 'https://example.com/p.jpg', size: 99999 });
+  odd.players[0].x = 1e9;
+  const clean = cleanScene(odd);
+  assert.deepEqual([clean.lights.strength, clean.lights.color, clean.lights.extra], [200, DEFAULT_LOOK.color, false]);
+  assert.deepEqual([clean.background, clean.photo, clean.size, clean.players[0].x], ['golden', null, 1440, 40]);
+});
+
+test('lighting ranges match the controls', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [key, [min, max]] of Object.entries(RANGES)) {
+    assert.ok(html.includes(`id="l-${key}" type="range" min="${min}" max="${max}"`), key);
+  }
+});
+
+test('backups import without losing anything unasked', () => {
+  const mine = [{ name: 'a', pose: PRESETS.Run }, { name: 'b', pose: PRESETS.Sit }];
+  const theirs = cleanBackup(JSON.parse(JSON.stringify(backup([{ name: 'a', pose: PRESETS.Jump }, mine[1], { name: 'c', pose: PRESETS.Hero }, { name: '' }], [])))).poses;
+  assert.deepEqual(conflicts(mine, theirs), ['a']);
+  const both = merge(mine, theirs, 'both');
+  assert.deepEqual(both.list.map(p => p.name), ['a', 'b', 'a (2)', 'c']);
+  assert.deepEqual([both.added, both.replaced, both.skipped], [2, 0, 1]);
+  const replaced = merge(mine, theirs, 'replace');
+  assert.deepEqual(replaced.list[0].pose, PRESETS.Jump);
+  assert.equal(replaced.list.length, 3);
+  assert.deepEqual(merge(mine, theirs, 'skip').list.slice(0, 2), mine);
+  const full = Array.from({ length: 50 }, (_, i) => ({ name: `p${i}`, pose: PRESETS.Run }));
+  assert.equal(merge(full, [{ name: 'new', pose: PRESETS.Sit }], 'both').skipped, 1);
+  assert.throws(() => cleanBackup(goodScene()), /scene/);
 });

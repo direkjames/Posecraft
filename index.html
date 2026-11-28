@@ -167,8 +167,28 @@
       <div class="seg" role="group" aria-label="Picture size"><button data-size="1080" aria-pressed="false">1080p</button><button data-size="1440" aria-pressed="true">1440p</button><button data-size="2160" aria-pressed="false">4K</button></div>
       <p id="shot" role="status" class="hint"></p>
     </section>
+    <section data-tab="scene">
+      <h2>Save and open</h2>
+      <p class="small">Your scene is kept on this device as you work.</p>
+      <div class="seg"><button id="save-scene">Save scene file</button><button id="open-scene">Open scene file</button></div>
+      <div class="seg"><button id="new-scene">New scene</button><button id="restore-scene" disabled>Restore previous</button></div>
+      <p class="small">Scene files contain the skins and your background picture.</p>
+      <h2>Backup of saved poses and cameras</h2>
+      <div class="seg"><button id="export-backup">Export backup</button><button id="import-backup">Import backup</button></div>
+      <input id="scene-file" type="file" accept=".json,application/json" hidden>
+      <input id="backup-file" type="file" accept=".json,application/json" hidden>
+      <p id="file-msg" role="status" class="small"></p>
+    </section>
   </aside>
 </main>
+<dialog id="clash" aria-labelledby="clash-title">
+  <form method="dialog">
+    <h2 id="clash-title">Some names are already used</h2>
+    <p id="clash-names"></p>
+    <div class="seg"><button value="both">Keep both</button><button value="replace">Replace mine</button><button value="skip">Skip those</button></div>
+    <button value="" class="wide">Cancel import</button>
+  </form>
+</dialog>
 <footer>Your skin and pictures stay on your device; a username lookup sends only the name to playerdb.co. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.</footer>
 <script type="module" src="./src/main.js"></script>
 </body>
