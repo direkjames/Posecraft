@@ -9,6 +9,7 @@ import { RANGES, ITEM_RANGES, CAPE_RANGES, VERSION, cleanGear, cleanScene, clean
 import { MAX_PLAYERS, bounds, clampPlace, freeSpot, newPlayer, snapshot, signature } from '../src/cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from '../src/presets.js';
 import { readFileSync } from 'node:fs';
+import { MAX_PROPS, PROP_RANGES, PARTICLE_RANGES, OUTLINE_RANGES, emptyWorld, cleanWorld, newProp, particlePlaces } from '../src/world.js';
 import { ITEMS, TORCH_FLAME, TORCH_STICK, BLOCK_FACES, extrude, box } from '../src/props.js';
 
 const close = (a, b, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-5, `${what}: ${a} vs ${b}`));
@@ -237,6 +238,7 @@ const goodScene = () => ({
   }],
   active: 0, lights: { ...DEFAULT_LOOK, strength: 150, color: '#123456' }, look: 'golden', background: 'sky', custom: ['#000000', '#ffffff'],
   photo: null, blur: 30, floor: false, focus: [1, 2, 3], size: 2160,
+  world: { ground: 'sand', props: [newProp('tree', 10, -30)], particles: { type: 'snow', amount: 80, size: 120, seed: 4 }, outline: { width: 40, color: '#ff0000', shadow: true } },
   camera: { position: [0, 20, 90], target: [0, 17, 0], lens: 85, roll: 0, blur: 0, focus: 0, shape: '1:1' },
 });
 
@@ -332,4 +334,24 @@ test('gear from a file is checked; scenes without it still open', () => {
   for (const [prefix, ranges] of [['i', ITEM_RANGES], ['c', CAPE_RANGES]]) {
     for (const [key, [min, max]] of Object.entries(ranges)) assert.ok(html.includes(`id="${prefix}-${key}" type="range" min="${min}" max="${max}"`), key);
   }
+});
+
+test('world data is checked, and particles repeat for the same seed', () => {
+  assert.deepEqual(cleanWorld(undefined), emptyWorld());
+  const bad = cleanWorld({ ground: 'toString', props: [{ type: 'constructor' }, { type: 'tree', x: 1e9, size: 'big' }, null], particles: { type: 'x', amount: 1e9 }, outline: { color: 'url(x)', width: -5 } });
+  assert.deepEqual(bad.props, [{ type: 'tree', x: 80, z: 0, y: 0, turn: 0, size: 100 }]);
+  assert.deepEqual([bad.ground, bad.particles.type, bad.particles.amount, bad.outline.color, bad.outline.width], ['none', 'none', 200, '#ffffff', 0]);
+  assert.equal(cleanWorld({ props: Array(99).fill(newProp('rock')) }).props.length, MAX_PROPS);
+  const area = { x: 0, z: 0, radius: 30 };
+  const places = particlePlaces({ amount: 50, seed: 3 }, area);
+  assert.deepEqual(places, particlePlaces({ amount: 50, seed: 3 }, area));
+  assert.notDeepEqual(places, particlePlaces({ amount: 50, seed: 4 }, area));
+  assert.ok(places.every(p => p.y > 0 && p.y < 50 && Math.abs(p.x) <= 39 && Math.abs(p.z) <= 22));
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const [prefix, ranges] of [['w', PROP_RANGES], ['q', PARTICLE_RANGES], ['o', OUTLINE_RANGES]]) {
+    for (const [name, [min, max]] of Object.entries(ranges)) assert.ok(html.includes(`id="${prefix}-${name}" type="range" min="${min}" max="${max}"`), name);
+  }
+  const old = goodScene();
+  delete old.world;
+  assert.deepEqual(cleanScene(old).world, emptyWorld());
 });

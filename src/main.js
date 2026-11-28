@@ -3,6 +3,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { JOINTS, PRESETS, POSE_GROUPS, DUOS, stickFigure, standing, clamp, mirrored, randomPose } from './pose.js';
 import { ITEMS } from './props.js';
 import { loadTextures } from './textures.js';
+import { GROUNDS, PROPS, PARTICLES, MAX_PROPS, emptyWorld, newProp, cleanWorld } from './world.js';
+import { createWorldView } from './worldview.js';
+import { paintScenery } from './scenery.js';
 import { LIMIT, loadList, storeList } from './saved.js';
 import { fetchSkin } from './lookup.js';
 import '@fontsource/bricolage-grotesque/latin-700.css';
@@ -55,6 +58,9 @@ scene.add(floor);
 
 const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.5, 6000);
 const studio = createStudio(renderer, scene, camera);
+const view3d = createWorldView(scene);
+let world = emptyWorld();
+let activeProp = 0;
 
 // A quick frame while things move; once they rest, samples pile up into the finished look.
 let dirty = true, running = false, busy = false, sample = 0, restedAt = 0;
@@ -106,7 +112,7 @@ function loop(now) {
 
 // ---- state ----
 const sample0 = placeholderSkin();
-let committed = [];
+let committed = { cast: [], world: emptyWorld() };
 const history = [];
 let selected = 'rElbow';
 let limited = true;
@@ -168,8 +174,20 @@ function refresh() {
       p.posed = posed;
     }
   }
-  studio.setBounds(bounds(players));
+  syncWorld();
   render();
+}
+
+// ground, props, particles and outline follow the world data
+function syncWorld() {
+  const area = bounds(players);
+  view3d.sync(world, area);
+  // shadows reach the props as well as the cast
+  const reach = Math.max(area.radius, ...world.props.map(p => Math.hypot(p.x - area.x, p.z - area.z) + 30));
+  studio.setBounds({ ...area, radius: Math.min(100, reach) });
+  Object.assign(studio.outline, world.outline);
+  // the ground takes the shadows itself
+  floor.visible = $('#floor').checked && !view3d.hasGround;
 }
 
 function discard(p) {
@@ -177,9 +195,12 @@ function discard(p) {
   p.rig.dispose();
 }
 
+const current = () => ({ cast: snapshot(players), world: structuredClone(world) });
+const key = state => signature(state.cast) + JSON.stringify(state.world);
+
 function commit() {
-  const now = snapshot(players);
-  if (signature(now) !== signature(committed)) {
+  const now = current();
+  if (key(now) !== key(committed)) {
     history.push(committed);
     if (history.length > 100) history.shift();
     committed = now;
@@ -331,13 +352,15 @@ $('#undo').onclick = () => {
   committed = history.pop();
   // keep the 3D objects of players who are still there
   const old = new Map(players.map(p => [p.id, p]));
-  players = snapshot(committed).map(values => Object.assign(old.get(values.id) ?? {}, values));
+  players = snapshot(committed.cast).map(values => Object.assign(old.get(values.id) ?? {}, values));
+  world = structuredClone(committed.world);
   for (const [id, p] of old) if (!players.some(x => x.id === id)) discard(p);
   // a player brought back needs new objects
   for (const p of players) if (!old.has(p.id)) p.built = p.holder = p.rig = null;
   active = Math.min(active, players.length - 1);
   refresh();
   setActive(active);
+  showWorld();
   $('#undo').disabled = !history.length;
   $('#cast-msg').textContent = '';
 };
@@ -375,8 +398,21 @@ function hit(e) {
   });
 }
 
+// skin pixels of floor per screen pixel at that distance, along the camera's own right
+const stepAt = point => ({
+  step: (2 * camera.position.distanceTo(point) * halfTan()) / canvas.clientHeight,
+  across: new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).setY(0).normalize(),
+});
+
+function hitProp(e) {
+  const r = canvas.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  return ray.intersectObjects(view3d.propMeshes(), false)[0];
+}
+
 function cancelDrag() {
-  if (drag.slide) Object.assign(me(), drag.slide);
+  if (drag.thing !== undefined) Object.assign(world.props[drag.thing], drag.slide);
+  else if (drag.slide) Object.assign(me(), drag.slide);
   else me().pose[drag.id] = drag.start;
   drag = null;
   syncSliders();
@@ -393,7 +429,18 @@ canvas.addEventListener('pointerdown', e => {
   }
   if (e.button !== 0) return;
   // Shift, Ctrl or the Move button hand the drag to the camera, even over the character
-  const h = !moving && !e.shiftKey && !e.ctrlKey && !e.metaKey && hit(e);
+  const free = !moving && !e.shiftKey && !e.ctrlKey && !e.metaKey;
+  const h = free && hit(e);
+  const thing = free && placing && hitProp(e);
+  if (thing && (!h || thing.distance < h.distance)) {
+    orbit.enabled = false;
+    activeProp = thing.object.userData.prop;
+    showWorld();
+    canvas.setPointerCapture(e.pointerId);
+    const prop = world.props[activeProp];
+    drag = { thing: activeProp, pointer: e.pointerId, x: e.clientX, y: e.clientY, slide: { x: prop.x, z: prop.z }, point: thing.point, ...stepAt(thing.point) };
+    return;
+  }
   orbit.enabled = !h;
   if (!h) return;
   const id = h.object.userData.joint;
@@ -405,8 +452,7 @@ canvas.addEventListener('pointerdown', e => {
   if (placing) {
     drag.slide = { x: me().x, z: me().z };
     // skin pixels of floor per screen pixel at that distance, along the camera's own right and forward
-    drag.step = (2 * camera.position.distanceTo(h.point) * halfTan()) / canvas.clientHeight;
-    drag.across = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).setY(0).normalize();
+    Object.assign(drag, stepAt(h.point));
   }
 });
 
@@ -416,9 +462,16 @@ canvas.addEventListener('pointermove', e => {
     // dragging down brings the player closer; a plane intersection would leap at low camera angles
     const right = (e.clientX - drag.x) * drag.step, near = (e.clientY - drag.y) * drag.step;
     const { x, z } = drag.across;
-    me().x = clampPlace('x', drag.slide.x + x * right - z * near);
-    me().z = clampPlace('z', drag.slide.z + z * right + x * near);
-    showPlayer();
+    const nx = drag.slide.x + x * right - z * near, nz = drag.slide.z + z * right + x * near;
+    if (drag.thing !== undefined) {
+      const clip = v => Math.round(Math.min(80, Math.max(-80, v)));
+      Object.assign(world.props[drag.thing], { x: clip(nx), z: clip(nz) });
+      showWorld();
+    } else {
+      me().x = clampPlace('x', nx);
+      me().z = clampPlace('z', nz);
+      showPlayer();
+    }
     refresh();
     return;
   }
@@ -444,7 +497,7 @@ for (const type of ['pointerup', 'pointercancel']) {
   canvas.addEventListener(type, e => {
     if (!drag || e.pointerId !== drag.pointer) return;
     // a tap (no real movement) with depth of field on picks what stays sharp
-    if (studio.view.blur > 0 && type === 'pointerup' && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) {
+    if (studio.view.blur > 0 && drag.thing === undefined && type === 'pointerup' && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) {
       focusPoint = drag.point.clone();
       $('#focus-msg').textContent = `Focus is on the ${JOINTS[drag.id].label.toLowerCase()}.`;
       render();
@@ -646,13 +699,18 @@ let photo = null; // the player's own picture, unblurred
 function setBackground(name) {
   backgroundName = name;
   const colors = BACKGROUNDS[name]?.colors;
-  studio.background.mode.value = name === 'photo' ? 2 : colors ? 1 : 0;
+  const painted = name === 'photo' || BACKGROUNDS[name]?.scenery;
+  studio.background.mode.value = painted ? 2 : colors ? 1 : 0;
   if (colors) {
     studio.background.colorA.value.set(colors[0]);
     studio.background.colorB.value.set(colors[1]);
   }
   pressed('[data-bg]', b => b.dataset.bg === name);
-  $('#blur-row').hidden = name !== 'photo';
+  $('#blur-row').hidden = !painted;
+  if (painted) {
+    coverBackground();
+    blurPhoto();
+  }
   $('#custom-row').hidden = name !== 'custom';
   canvas.classList.toggle('checker', name === 'clear');
   render();
@@ -682,9 +740,18 @@ for (const [i, id] of ['#bg-a', '#bg-b'].entries()) {
   };
 }
 
+const scenery = new Map();
+function backgroundPicture() {
+  if (backgroundName === 'photo') return photo;
+  if (!BACKGROUNDS[backgroundName]?.scenery) return null;
+  if (!scenery.has(backgroundName)) scenery.set(backgroundName, paintScenery(backgroundName));
+  return scenery.get(backgroundName);
+}
+
 function coverBackground() {
-  if (!photo) return;
-  const ratio = SHAPES[shape], image = photo.width / photo.height;
+  const source = backgroundPicture();
+  if (!source) return;
+  const ratio = SHAPES[shape], image = source.width / source.height;
   studio.background.cover.value.set(Math.min(1, ratio / image), Math.min(1, image / ratio));
 }
 
@@ -696,10 +763,11 @@ const scaled = (source, width, height) => {
 
 // shrinking and growing in halves blurs smoothly in every browser
 function blurPhoto() {
-  if (!photo) return;
+  const source = backgroundPicture();
+  if (!source) return;
   const amount = Math.max(Number($('#blur').value), studio.view.blur * 0.7);
-  const smallest = Math.max(12, photo.width * (1 - amount / 100) ** 3);
-  let image = photo;
+  const smallest = Math.max(12, source.width * (1 - amount / 100) ** 3);
+  let image = source;
   const sizes = [];
   while (image.width / 2 >= smallest) {
     sizes.push([image.width, image.height]);
@@ -769,7 +837,8 @@ function setLightPreset(name) {
   pressed('[data-light]', b => b.dataset.light === name);
   showGroup(lights.group);
   showLights();
-  if (backgroundName !== 'clear' && backgroundName !== 'photo') setBackground(lights.background);
+  // a picture or scenery the player chose stays
+  if (backgroundName !== 'clear' && backgroundName !== 'photo' && !BACKGROUNDS[backgroundName]?.scenery) setBackground(lights.background);
 }
 
 for (const group of GROUPS) {
@@ -793,7 +862,7 @@ for (const key of COLORS) {
   $(`#l-${key}`).oninput = e => { lights[key] = e.target.value; showLights(); };
 }
 $('#l-extra').onchange = e => { lights.extra = e.target.checked; showLights(); };
-$('#floor').onchange = e => { floor.visible = e.target.checked; render(); };
+$('#floor').onchange = () => { refresh(); };
 
 // the look from the sample pictures in one click
 $('#profile').onclick = () => {
@@ -936,6 +1005,8 @@ choices('#items', itemChoices, 'item', type => {
 loadTextures().catch(e => { console.warn(e); return null; }).then(found => {
   art = found;
   if (!art) $('#item-msg').textContent = 'Item textures are missing. Run "npm run textures" in the project, then reload.';
+  view3d.setArt(art);
+  if (!art) $('#world-msg').textContent = 'Ground and props need the textures: run "npm run textures", then reload.';
   for (const p of players) if (p.built) p.built.r = p.built.l = null;
   refresh();
 });
@@ -1142,6 +1213,79 @@ for (const b of document.querySelectorAll('[data-show]')) {
   };
 }
 
+// ---- world ----
+function changeWorld(change) {
+  Object.assign(world, change);
+  refresh();
+  showWorld();
+  commit();
+}
+
+choices('#grounds', Object.entries(GROUNDS), 'ground', ground => changeWorld({ ground }));
+choices('#add-props', Object.entries(PROPS).map(([k, label]) => [k, `+ ${label}`]), 'addprop', type => {
+  if (world.props.length >= MAX_PROPS) {
+    $('#world-msg').textContent = `A scene holds up to ${MAX_PROPS} props.`;
+    return;
+  }
+  // spread new ones out behind the cast
+  const n = world.props.length;
+  activeProp = n;
+  changeWorld({ props: [...world.props, newProp(type, [18, -18, 32, -32, 0][n % 5], -18 - Math.floor(n / 5) * 18)] });
+});
+
+function showWorld() {
+  pressed('[data-ground]', b => b.dataset.ground === world.ground);
+  activeProp = Math.max(0, Math.min(activeProp, world.props.length - 1));
+  $('#prop-list').replaceChildren(...world.props.map((p, i) => {
+    const row = document.createElement('li');
+    const pick = Object.assign(document.createElement('button'), { type: 'button', textContent: `${PROPS[p.type]} ${i + 1}`, onclick: () => { activeProp = i; showWorld(); } });
+    pick.setAttribute('aria-pressed', i === activeProp);
+    const remove = Object.assign(document.createElement('button'), {
+      type: 'button', textContent: 'Remove', onclick: () => changeWorld({ props: world.props.filter((_, k) => k !== i) }),
+    });
+    remove.setAttribute('aria-label', `Remove ${PROPS[p.type]} ${i + 1}`);
+    row.append(pick, remove);
+    return row;
+  }));
+  const prop = world.props[activeProp];
+  $('#prop-rows').hidden = !prop;
+  if (prop) {
+    for (const [name, unit] of [['x', ''], ['z', ''], ['y', ''], ['turn', '°'], ['size', '%']]) {
+      $(`#w-${name}`).value = prop[name];
+      $(`#w-${name}-out`).textContent = `${prop[name]}${unit}`;
+    }
+  }
+  const { particles, outline } = world;
+  pressed('[data-particle]', b => b.dataset.particle === particles.type);
+  $('#particle-rows').hidden = particles.type === 'none';
+  for (const [name, unit] of [['amount', ''], ['size', '%']]) {
+    $(`#q-${name}`).value = particles[name];
+    $(`#q-${name}-out`).textContent = `${particles[name]}${unit}`;
+  }
+  $('#o-width').value = outline.width;
+  $('#o-width-out').textContent = outline.width ? `${outline.width}%` : 'Off';
+  $('#o-color').value = outline.color;
+  $('#o-shadow').checked = outline.shadow;
+}
+
+// a slider updates the picture while it moves and records one undo step when let go
+function worldSlider(id, apply) {
+  $(id).oninput = e => { apply(e.target); refresh(); showWorld(); };
+  $(id).onchange = commit;
+}
+for (const name of ['x', 'z', 'y', 'turn', 'size']) {
+  worldSlider(`#w-${name}`, input => {
+    world.props = world.props.map((p, i) => (i === activeProp ? { ...p, [name]: Number(input.value) } : p));
+  });
+}
+for (const name of ['amount', 'size']) worldSlider(`#q-${name}`, input => { world.particles = { ...world.particles, [name]: Number(input.value) }; });
+worldSlider('#o-width', input => { world.outline = { ...world.outline, width: Number(input.value) }; });
+worldSlider('#o-color', input => { world.outline = { ...world.outline, color: input.value }; });
+$('#o-shadow').onchange = e => changeWorld({ outline: { ...world.outline, shadow: e.target.checked } });
+choices('#particle-types', Object.entries(PARTICLES), 'particle', type => changeWorld({ particles: { ...world.particles, type } }));
+$('#q-shuffle').onclick = () => changeWorld({ particles: { ...world.particles, seed: world.particles.seed + 1 } });
+showWorld();
+
 // ---- scenes, autosave and backups ----
 let ready = false; // nothing is autosaved until the old scene has been read
 let saveTimer = 0;
@@ -1169,7 +1313,7 @@ function capture() {
     app: 'posecraft', type: 'scene', version: VERSION, skins, players: list, active, look: lookName,
     lights: Object.fromEntries(Object.keys(DEFAULT_LOOK).map(key => [key, lights[key]])),
     background: backgroundName, custom: [...BACKGROUNDS.custom.colors], photo: photo ? dataUrl(photo, 'image/jpeg') : null,
-    blur: Number($('#blur').value), floor: floor.visible, camera: currentCamera(), focus: focusPoint?.toArray() ?? null, size,
+    blur: Number($('#blur').value), floor: $('#floor').checked, world: structuredClone(world), camera: currentCamera(), focus: focusPoint?.toArray() ?? null, size,
   };
 }
 
@@ -1195,8 +1339,10 @@ async function applyScene(next) {
   active = next.active;
   refresh();
   setActive(active);
+  world = structuredClone(next.world);
+  activeProp = 0;
   history.length = 0;
-  committed = snapshot(players);
+  committed = current();
   $('#undo').disabled = true;
 
   photo = picture ? scaled(picture, picture.width, picture.height) : null;
@@ -1216,7 +1362,9 @@ async function applyScene(next) {
   showLights();
   setBackground(next.background);
 
-  floor.visible = $('#floor').checked = next.floor;
+  $('#floor').checked = next.floor;
+  refresh();
+  showWorld();
   size = next.size;
   pressed('[data-size]', b => Number(b.dataset.size) === size);
   focusPoint = next.focus ? new THREE.Vector3().fromArray(next.focus) : null;
@@ -1372,7 +1520,7 @@ refresh();
 setBackground('golden');
 setLightPreset('golden');
 setActive(0);
-committed = snapshot(players);
+committed = current();
 setShape('16:9');
 fullBody();
 restoreAutosave();

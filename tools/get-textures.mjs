@@ -9,7 +9,8 @@ import { inflateRawSync } from 'node:zlib';
 const WANTED = [
   'item/diamond_sword', 'item/diamond_pickaxe', 'item/diamond_axe', 'item/diamond_shovel', 'item/bow',
   'entity/shield/shield_base_nopattern', 'block/torch', 'block/grass_block_top', 'block/grass_block_side',
-  'block/grass_block_side_overlay', 'block/dirt',
+  'block/grass_block_side_overlay', 'block/dirt', 'block/stone', 'block/sand', 'block/oak_planks', 'block/snow', 'block/netherrack',
+  'block/oak_log', 'block/oak_log_top', 'block/oak_leaves', 'block/cobblestone', 'block/campfire_log', 'block/campfire_fire', 'entity/chest/normal',
 ].map(name => `assets/minecraft/textures/${name}.png`);
 
 const jar = process.argv[2] ?? join(process.env.APPDATA ?? '', '.minecraft/versions/26.3/26.3.jar');

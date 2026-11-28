@@ -52,6 +52,7 @@ export function buildRig(texture, { slim, legacy, hat, canvas }, { solid = true 
     const m = new THREE.Mesh(geo, material(outer));
     m.castShadow = m.receiveShadow = true;
     m.userData = { joint, verts: data.verts, farY };
+    m.layers.enable(1);
     parent.add(m);
     meshes.push(m);
     return m;
@@ -202,6 +203,7 @@ export function buildRig(texture, { slim, legacy, hat, canvas }, { solid = true 
     const m = new THREE.Mesh(geometry, material);
     m.castShadow = m.receiveShadow = true;
     m.userData = { joint, prop: true };
+    m.layers.enable(1);
     holder.add(m);
     meshes.push(m);
     return m;

@@ -18,6 +18,9 @@ npm run build
 | `src/presets.js` | Lighting looks and backgrounds |
 | `src/pose.js` | Joint limits and preset poses |
 | `src/camera.js` | Shot sizes, angles, lenses, picture shapes |
+| `src/world.js` | Ground, props, particles, outline data |
+| `src/worldview.js` | Their 3D objects |
+| `src/scenery.js` | Painted scenery backgrounds |
 | `src/props.js` | Item shapes and grips |
 | `src/textures.js` | Loads the item textures |
 | `tools/get-textures.mjs` | Copies those textures out of a Minecraft jar |

@@ -29,7 +29,9 @@ It is free, needs no account, and keeps your skin and pictures on your device.
 - Adjust brightness, light direction and color, shadows, both rim lights and an extra light.
 - Finish the picture with color grade, saturation, grain and vignette.
 - Hats and jackets stand out in 3D, with soft shadows and lit edges.
-- Pick a background, mix your own gradient, use your own picture with blur, or keep it transparent.
+- Set the ground, add props such as trees, chests and campfires, and float particles around.
+- Draw an outline around the characters, with a sticker shadow.
+- Pick a gradient or scenery background, mix your own gradient, use your own picture with blur, or keep it transparent.
 - Frame with six shot sizes, side and height angles, and lenses from 14 to 200 mm.
 - Tilt the camera, add depth of field and tap what should stay sharp, and line things up with a thirds grid.
 - Save your favorite camera setups.

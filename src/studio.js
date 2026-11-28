@@ -113,9 +113,13 @@ export function createStudio(renderer, scene, camera) {
   // set by the camera controls: roll in degrees, blur 0..100, focus point and nearer/farther shift
   const view = { roll: 0, blur: 0, shift: 0, focus: new THREE.Vector3() };
 
+  // characters are on layer 1 too, so they can be traced on their own for the outline
+  scene.traverse(o => { if (o.isLight) o.layers.enableAll(); });
+  const outline = { width: 0, color: '#ffffff', shadow: false };
+
   // ---- render targets ----
   const target = (samples = 0) => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples, depthBuffer: true });
-  const frame = target(), sum = target(), smallA = target(), smallB = target();
+  const frame = target(), sum = target(), smallA = target(), smallB = target(), cutout = target(4);
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
   const flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const draw = (material, to) => {
@@ -154,6 +158,17 @@ export function createStudio(renderer, scene, camera) {
     uniform vec3 hazeA; uniform vec3 hazeB;
     uniform float exposure; uniform float saturation; uniform float grade; uniform vec3 shadowTint; uniform vec3 highTint;
     uniform float grain; uniform float vignette; uniform float aspect;
+    uniform sampler2D cutout; uniform float edgeWidth; uniform vec3 edgeColor; uniform float edgeShadow;
+    // how close the character is: the most covered of the points on two rings around this one
+    float near(vec2 at, float radius) {
+      float most = texture2D(cutout, at).a;
+      for (int i = 0; i < 24; i++) {
+        float a = float(i) * 0.2617994;
+        vec2 step = vec2(cos(a) / aspect, sin(a)) * radius;
+        most = max(most, max(texture2D(cutout, at + step).a, texture2D(cutout, at + step * 0.5).a));
+      }
+      return most;
+    }
     uniform int mode; uniform vec3 colorA; uniform vec3 colorB; uniform sampler2D picture; uniform vec2 cover;
     vec3 shoulder(vec3 c) { return mix(c, 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) / 0.2)), step(0.8, c)); }
     void main() {
@@ -184,10 +199,22 @@ export function createStudio(renderer, scene, camera) {
       vec2 cell = floor(vUv * vec2(aspect, 1.0) * 1080.0);
       float noise = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
       c += (noise - 0.5) * grain * 0.22;
-      gl_FragColor.rgb = clamp(c, 0.0, 1.0) * gl_FragColor.a;
+      alpha = gl_FragColor.a;
+      if (edgeWidth > 0.0) {
+        float body = texture2D(cutout, vUv).a;
+        float ring = clamp(near(vUv, edgeWidth) - body, 0.0, 1.0);
+        // the sticker shadow falls down and to the right of the outline
+        float shade = edgeShadow * 0.4 * near(vUv + vec2(-1.6 / aspect, 1.6) * edgeWidth, edgeWidth) * (1.0 - max(body, ring));
+        c *= 1.0 - shade;
+        c = mix(c, edgeColor, ring);
+        alpha = max(alpha, max(ring, shade));
+      }
+      gl_FragColor.a = alpha;
+      gl_FragColor.rgb = clamp(c, 0.0, 1.0) * alpha;
     }`, { map: { value: sum.texture }, glowMap: { value: smallA.texture }, glow: { value: 0 }, hazeA: { value: new THREE.Color() }, hazeB: { value: new THREE.Color() },
       exposure: { value: 1 }, saturation: { value: 1 }, grade: { value: 0 }, shadowTint: { value: new THREE.Vector3() },
-      highTint: { value: new THREE.Vector3() }, grain: { value: 0 }, vignette: { value: 0 }, aspect: { value: 1 }, ...background });
+      highTint: { value: new THREE.Vector3() }, grain: { value: 0 }, vignette: { value: 0 }, aspect: { value: 1 },
+      cutout: { value: cutout.texture }, edgeWidth: { value: 0 }, edgeColor: { value: new THREE.Vector3() }, edgeShadow: { value: 0 }, ...background });
 
   let width = 1, height = 1;
   function setSize(w, h, msaa) {
@@ -195,6 +222,7 @@ export function createStudio(renderer, scene, camera) {
     if (frame.samples !== msaa) { frame.samples = msaa; frame.dispose(); }
     frame.setSize(w, h);
     sum.setSize(w, h);
+    cutout.setSize(w, h);
     const sw = Math.max(1, w >> 3), sh = Math.max(1, h >> 3);
     smallA.setSize(sw, sh);
     smallB.setSize(sw, sh);
@@ -239,6 +267,22 @@ export function createStudio(renderer, scene, camera) {
     renderer.autoClear = true;
   }
 
+  // the characters alone, from the same camera, without jitter
+  function traceCharacters() {
+    const aimed = camera.quaternion.clone();
+    camera.rotateZ(THREE.MathUtils.degToRad(view.roll));
+    camera.updateMatrixWorld();
+    camera.layers.set(1);
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setRenderTarget(cutout);
+    renderer.clear();
+    renderer.render(scene, camera);
+    renderer.shadowMap.autoUpdate = true;
+    camera.layers.set(0);
+    camera.quaternion.copy(aimed);
+    camera.updateMatrixWorld();
+  }
+
   /** Adds glow and background and draws the result to the canvas. */
   function present() {
     bright.uniforms.map.value = sum.texture;
@@ -269,11 +313,18 @@ export function createStudio(renderer, scene, camera) {
       const n = parseInt(settings[key].slice(1), 16);
       u[key].value.set((n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
     }
+    u.edgeWidth.value = (outline.width / 100) * 0.018;
+    if (outline.width) {
+      traceCharacters();
+      u.edgeShadow.value = outline.shadow ? 1 : 0;
+      const n = parseInt(outline.color.slice(1), 16);
+      u.edgeColor.value.set((n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+    }
     draw(composite, null);
   }
 
   return {
-    setLights, setBounds, setSize, accumulate, present, background, view,
+    setLights, setBounds, setSize, accumulate, present, background, view, outline,
     // blur needs more samples to look smooth
     get samples() { return view.blur > 0 ? PREVIEW_SAMPLES * 2 : PREVIEW_SAMPLES; },
     maxSize: renderer.capabilities.maxTextureSize,

@@ -38,5 +38,11 @@ export async function loadTextures() {
   g.drawImage(tinted(found.grass_block_side_overlay), 0, 0);
   g.drawImage(tinted(found.grass_block_top), 16, 0, 16, 16);
   g.drawImage(found.dirt, 32, 0);
+  if (found.campfire_fire) {
+    // an animation strip: the first frame is enough for a still picture
+    const frame = canvasOf(16, 16);
+    frame.getContext('2d').drawImage(found.campfire_fire, 0, 0);
+    found.campfire_fire = frame;
+  }
   return { ...found, block: strip };
 }

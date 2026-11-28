@@ -28,7 +28,7 @@
 
   <aside aria-label="Tools">
     <nav class="tabs" aria-label="Tool tabs">
-      <button data-show="players" aria-pressed="true">Players</button><button data-show="pose" aria-pressed="false">Pose</button><button data-show="style" aria-pressed="false">Gear</button><button data-show="light" aria-pressed="false">Light</button><button data-show="camera" aria-pressed="false">Camera</button><button data-show="scene" aria-pressed="false">Scene</button>
+      <button data-show="players" aria-pressed="true">Players</button><button data-show="pose" aria-pressed="false">Pose</button><button data-show="style" aria-pressed="false">Gear</button><button data-show="world" aria-pressed="false">World</button><button data-show="light" aria-pressed="false">Light</button><button data-show="camera" aria-pressed="false">Camera</button><button data-show="scene" aria-pressed="false">Scene</button>
     </nav>
     <section data-tab="players">
       <h2>Players</h2>
@@ -107,6 +107,38 @@
         </div>
       </div>
       <p id="cape-msg" role="status" class="small">Capes are 64×32 PNG files.</p>
+    </section>
+    <section data-tab="world">
+      <h2>Ground</h2>
+      <div class="choices" id="grounds" role="group" aria-label="Ground"></div>
+    </section>
+    <section data-tab="world">
+      <h2>Props</h2>
+      <div class="choices" id="add-props" role="group" aria-label="Add a prop"></div>
+      <ul id="prop-list" class="saved" aria-label="Props in the scene"></ul>
+      <div id="prop-rows">
+      <label for="w-x" class="row">Left or right<output id="w-x-out"></output></label><input id="w-x" type="range" min="-80" max="80">
+      <label for="w-z" class="row">Back or front<output id="w-z-out"></output></label><input id="w-z" type="range" min="-80" max="80">
+      <label for="w-y" class="row">Height<output id="w-y-out"></output></label><input id="w-y" type="range" min="0" max="48">
+      <label for="w-turn" class="row">Facing<output id="w-turn-out"></output></label><input id="w-turn" type="range" min="-180" max="180">
+      <label for="w-size" class="row">Prop size<output id="w-size-out"></output></label><input id="w-size" type="range" min="40" max="200">
+      </div>
+      <p id="world-msg" role="status" class="small">Press Place to drag props along the floor.</p>
+    </section>
+    <section data-tab="world">
+      <h2>Particles</h2>
+      <div class="choices" id="particle-types" role="group" aria-label="Particles"></div>
+      <div id="particle-rows">
+      <label for="q-amount" class="row">Amount<output id="q-amount-out"></output></label><input id="q-amount" type="range" min="5" max="200">
+      <label for="q-size" class="row">Particle size<output id="q-size-out"></output></label><input id="q-size" type="range" min="30" max="250">
+        <button id="q-shuffle" class="wide">Shuffle</button>
+      </div>
+    </section>
+    <section data-tab="world">
+      <h2>Character outline</h2>
+      <label for="o-width" class="row">Thickness<output id="o-width-out"></output></label><input id="o-width" type="range" min="0" max="100">
+      <label class="row" for="o-color">Outline color<input id="o-color" type="color"></label>
+      <label><input id="o-shadow" type="checkbox"> Sticker shadow</label>
     </section>
     <section data-tab="light">
       <h2>Lighting</h2>

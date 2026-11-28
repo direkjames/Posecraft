@@ -22,6 +22,13 @@ export const BACKGROUNDS = {
   teal: bg('Teal', '#2d7f86', '#0b2b33'),
   blood: bg('Blood', '#4a0a10', '#0a0203'),
   custom: bg('Custom', '#ff9a5a', '#5a4ad1'),
+  // painted by scenery.js; the colors are only for the button
+  daysky: { ...bg('Day sky', '#bfe0ff', '#5a9df0'), scenery: true },
+  sunsetsky: { ...bg('Sunset sky', '#ff9a4d', '#3b2c6e'), scenery: true },
+  starnight: { ...bg('Starry night', '#142450', '#050a1f'), scenery: true },
+  cave: { ...bg('Cave', '#2a2c31', '#101114'), scenery: true },
+  netherscape: { ...bg('Nether', '#b8390f', '#1d0507'), scenery: true },
+  endscape: { ...bg('The End', '#1d1030', '#07040d'), scenery: true },
   clear: { label: 'Transparent' },
 };
 

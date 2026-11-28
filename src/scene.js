@@ -5,6 +5,7 @@ import { MAX_PLAYERS, clampPlace } from './cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK } from './presets.js';
 import { LIMIT } from './saved.js';
 import { ITEMS } from './props.js';
+import { cleanWorld } from './world.js';
 
 export const VERSION = 1;
 export const MAX_FILE = 20 * 1024 * 1024;
@@ -109,6 +110,7 @@ export function cleanScene(data) {
     photo,
     blur: within(data.blur, [0, 100], 20),
     floor: data.floor !== false,
+    world: cleanWorld(data.world),
     camera,
     focus: Array.isArray(data.focus) && data.focus.length === 3 && data.focus.every(Number.isFinite) ? data.focus : null,
     size: [1080, 1440, 2160].includes(data.size) ? data.size : 1440,
