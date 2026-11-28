@@ -1,0 +1,24 @@
+# Developing
+
+```powershell
+npm install
+npm run dev
+npm test
+npm run build
+```
+
+`npm run build` writes the site to `dist/`, including `sw.js` for offline use. Serve `dist/` from any static host over HTTPS.
+
+| File | What it does |
+|---|---|
+| `src/geometry.js` | Skin texture mapping, joints, 3D outer layer |
+| `src/rig.js` | Builds and poses the character |
+| `src/studio.js` | Rendering: lights, soft shadows, glow, film effects |
+| `src/presets.js` | Lighting looks and backgrounds |
+| `src/pose.js` | Joint limits and preset poses |
+| `src/camera.js` | Shot sizes, angles, lenses, picture shapes |
+| `src/saved.js` | Saved poses and cameras |
+| `src/lookup.js` | Username to skin |
+| `src/main.js` | Controls |
+
+Files added to `public/` must also be listed in `vite.config.js`, or they are not available offline.

@@ -1,0 +1,785 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { JOINTS, PRESETS, standing, clamp, mirrored, randomPose } from './pose.js';
+import { LIMIT, loadList, storeList } from './saved.js';
+import { fetchSkin } from './lookup.js';
+import '@fontsource/bricolage-grotesque/latin-700.css';
+import { buildRig } from './rig.js';
+import { readSkin, skinTexture, placeholderSkin } from './skin.js';
+import { createStudio } from './studio.js';
+import { BACKGROUNDS, GROUPS, LIGHTS } from './presets.js';
+import { SHOTS, SIDES, HEIGHTS, LENSES, SHAPES, pictureSize, cleanCamera } from './camera.js';
+import './style.css';
+
+const $ = s => document.querySelector(s);
+
+// ---- theme ----
+const dark = matchMedia('(prefers-color-scheme: dark)');
+let themeChoice = 'light';
+try { themeChoice = localStorage.getItem('theme') || 'light'; } catch { /* storage blocked */ }
+function setTheme(t) {
+  themeChoice = t;
+  document.documentElement.dataset.theme = t === 'system' ? (dark.matches ? 'dark' : 'light') : t;
+  document.querySelectorAll('[data-t]').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t));
+  try { localStorage.setItem('theme', t); } catch { /* storage blocked */ }
+}
+document.querySelectorAll('[data-t]').forEach(b => { b.onclick = () => setTheme(b.dataset.t); });
+dark.addEventListener('change', () => setTheme(themeChoice));
+setTheme(themeChoice);
+
+// ---- scene ----
+const stage = $('.stage');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+} catch (e) {
+  $('#msg').textContent = 'This browser cannot show 3D (WebGL is off or unsupported).';
+  throw e;
+}
+const canvas = renderer.domElement;
+canvas.setAttribute('aria-label', '3D preview of your picture. Use the part list and sliders to pose without a mouse.');
+canvas.setAttribute('role', 'img');
+canvas.tabIndex = 0; // arrow keys move the camera
+stage.prepend(canvas);
+
+const scene = new THREE.Scene();
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.ShadowMaterial({ opacity: 0.3 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const camera = new THREE.PerspectiveCamera(27, 16 / 9, 0.5, 6000);
+const studio = createStudio(renderer, scene, camera);
+
+// A quick frame while things move; once they rest, samples pile up into the finished look.
+let dirty = true, running = false, busy = false, sample = 0, restedAt = 0;
+
+let focusPoint = null;
+
+function headCentre() {
+  rig.root.updateMatrixWorld(true);
+  return rig.head.localToWorld(new THREE.Vector3(0, 4, 0));
+}
+
+function render() {
+  dirty = true;
+  if (!running && !busy) { running = true; requestAnimationFrame(loop); }
+}
+
+function highlight(on) {
+  for (const m of rig.meshes) m.material.emissive.set(on && m.userData.joint === selected ? '#4a1a10' : '#000000');
+}
+
+function loop(now) {
+  if (busy) { running = false; return; }
+  if (dirty) {
+    dirty = false;
+    sample = 0;
+    restedAt = now;
+    highlight(true);
+    studio.view.focus.copy(focusPoint ?? headCentre());
+    studio.accumulate(null);
+    studio.present();
+  } else if (now - restedAt > 500) {
+    highlight(false);
+    studio.accumulate(sample++);
+    if (sample < studio.samples) studio.accumulate(sample++);
+    if (sample >= 8) studio.present(); // the first few alone look harsh
+    if (sample >= studio.samples) { running = false; return; }
+  }
+  requestAnimationFrame(loop);
+}
+
+// ---- state ----
+let pose = structuredClone(PRESETS.Wave);
+let committed = JSON.stringify(pose);
+const history = [];
+let selected = 'rElbow';
+let limited = true;
+let skin, rig;
+
+function refresh() {
+  rig.apply(pose);
+  render();
+}
+
+function commit() {
+  const now = JSON.stringify(pose);
+  if (now !== committed) {
+    history.push(committed);
+    if (history.length > 100) history.shift();
+    committed = now;
+  }
+  $('#undo').disabled = !history.length;
+}
+
+function setSkin(next) {
+  skin = next;
+  if (rig) { scene.remove(rig.root); rig.dispose(); }
+  rig = buildRig(skinTexture(skin.canvas), skin, { solid: $('#solid').checked });
+  scene.add(rig.root);
+  for (const b of document.querySelectorAll('[data-arm]')) {
+    b.setAttribute('aria-pressed', (b.dataset.arm === 'slim') === skin.slim);
+    b.disabled = skin.legacy; // old skins are always classic
+  }
+  refresh();
+}
+$('#solid').onchange = () => setSkin(skin);
+
+// ---- joint panel ----
+const part = $('#part');
+for (const [id, j] of Object.entries(JOINTS)) part.add(new Option(j.label, id));
+
+function select(id) {
+  selected = id;
+  part.value = id;
+  $('.tag').textContent = `${JOINTS[id].label} selected`;
+  const box = $('#sliders');
+  box.replaceChildren(...JOINTS[id].axes.map(a => {
+    const [min, max] = limited ? [a.min, a.max] : a.free;
+    const label = document.createElement('label');
+    label.innerHTML = `<span class="row">${a.label}<output></output></span><input type="range" min="${min}" max="${max}" data-key="${a.key}">`;
+    const input = label.querySelector('input');
+    input.value = pose[id][a.key];
+    label.querySelector('output').textContent = `${pose[id][a.key]}°`;
+    input.oninput = () => { pose[id][a.key] = Number(input.value); label.querySelector('output').textContent = `${input.value}°`; refresh(); };
+    input.onchange = commit;
+    return label;
+  }));
+  if (rig) refresh();
+}
+
+function syncSliders() {
+  for (const input of document.querySelectorAll('#sliders input')) {
+    input.value = pose[selected][input.dataset.key];
+    input.parentElement.querySelector('output').textContent = `${input.value}°`;
+  }
+}
+
+function setPose(next) {
+  pose = next;
+  syncSliders();
+  refresh();
+}
+
+part.onchange = () => select(part.value);
+$('#limits').onchange = e => {
+  limited = e.target.checked;
+  if (limited) {
+    for (const [id, values] of Object.entries(pose)) for (const k in values) values[k] = clamp(id, k, values[k]);
+    commit();
+  }
+  select(selected);
+};
+$('#undo').onclick = () => {
+  if (!history.length) return;
+  committed = history.pop();
+  setPose(JSON.parse(committed));
+  $('#undo').disabled = !history.length;
+};
+$('#mirror').onclick = () => { setPose(mirrored(pose)); commit(); };
+$('#stand').onclick = () => { setPose(standing()); commit(); };
+
+// ---- drag to pose ----
+// These listeners are added before OrbitControls so they can switch it off when a body part is hit.
+const ray = new THREE.Raycaster();
+let drag = null;
+let orbit;
+let moving = false; // the Move button: drags slide the camera instead of posing
+
+const DRAG = { // joint kind -> [horizontal axis, vertical axis]
+  head: ['turn', 'nod'], body: ['turn', 'lean'], waist: ['side', 'bend'],
+  Arm: ['out', 'forward'], Leg: ['out', 'forward'], Elbow: [null, 'bend'], Knee: [null, 'bend'],
+};
+
+function hit(e) {
+  const r = canvas.getBoundingClientRect();
+  const aimed = camera.quaternion.clone();
+  camera.rotateZ(THREE.MathUtils.degToRad(studio.view.roll));
+  camera.updateMatrixWorld();
+  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  camera.quaternion.copy(aimed);
+  camera.updateMatrixWorld();
+  // skip see-through pixels of the outer layer
+  return ray.intersectObjects(rig.meshes, false).find(h => {
+    if (!h.object.material.alphaTest) return true;
+    const x = Math.min(63, Math.floor(h.uv.x * 64)), y = Math.min(skin.canvas.height - 1, Math.floor(h.uv.y * skin.canvas.height));
+    return skin.canvas.getContext('2d').getImageData(x, y, 1, 1).data[3] > 127;
+  });
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (busy) return;
+  if (drag) {
+    // a second finger means they wanted to move or zoom: take back the accidental pose
+    if (e.pointerType === 'touch') {
+      pose[drag.id] = drag.start;
+      drag = null;
+      syncSliders();
+      refresh();
+    }
+    return;
+  }
+  if (e.button !== 0) return;
+  // Shift, Ctrl or the Move button hand the drag to the camera, even over the character
+  const h = !moving && !e.shiftKey && !e.ctrlKey && !e.metaKey && hit(e);
+  orbit.enabled = !h;
+  if (!h) return;
+  const id = h.object.userData.joint;
+  select(id);
+  canvas.setPointerCapture(e.pointerId);
+  drag = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, start: { ...pose[id] }, point: h.point };
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const { id, start } = drag;
+  const kind = DRAG[id] ? id : id.slice(1);
+  const [hKey, vKey] = DRAG[kind];
+  const front = Math.cos(orbit.getAzimuthalAngle()) >= 0 ? 1 : -1;
+  const dx = (e.clientX - drag.x) * 0.6 * front, dy = (e.clientY - drag.y) * 0.6;
+  if (hKey) {
+    const flip = (kind === 'Arm' || kind === 'Leg') && id[0] === 'r' ? -1 : 1;
+    pose[id][hKey] = clamp(id, hKey, start[hKey] + dx * flip, limited);
+  }
+  // dragging down nods/leans/bends forward for head, body and waist; dragging up raises limbs
+  const down = kind === 'head' || kind === 'body' || kind === 'waist';
+  pose[id][vKey] = clamp(id, vKey, start[vKey] + (down ? dy : -dy), limited);
+  syncSliders();
+  refresh();
+});
+
+for (const type of ['pointerup', 'pointercancel']) {
+  canvas.addEventListener(type, e => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    // a tap (no real movement) with depth of field on picks what stays sharp
+    if (studio.view.blur > 0 && type === 'pointerup' && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) {
+      focusPoint = drag.point.clone();
+      $('#focus-msg').textContent = `Focus is on the ${JOINTS[drag.id].label.toLowerCase()}.`;
+      render();
+    }
+    drag = null;
+    orbit.enabled = true;
+    commit();
+  });
+}
+
+orbit = new OrbitControls(camera, canvas);
+orbit.listenToKeyEvents(canvas);
+orbit.keyPanSpeed = 24;
+$('#move').onclick = () => {
+  moving = !moving;
+  $('#move').setAttribute('aria-pressed', moving);
+  orbit.mouseButtons.LEFT = moving ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+  orbit.touches.ONE = moving ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+  canvas.style.cursor = moving ? 'move' : '';
+};
+orbit.minDistance = 4;
+orbit.maxDistance = 2500;
+orbit.maxPolarAngle = Math.PI * 0.8;
+orbit.addEventListener('change', render);
+
+// ---- camera ----
+let shape = '16:9';
+// focal length on a 24 mm tall frame
+const lensFov = mm => THREE.MathUtils.radToDeg(2 * Math.atan(12 / mm));
+const halfTan = () => Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+
+const direction = (azimuth, elevation) => {
+  const a = THREE.MathUtils.degToRad(azimuth), e = THREE.MathUtils.degToRad(elevation);
+  return new THREE.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+};
+
+// where the camera is now, in the same terms
+function angles() {
+  const v = camera.position.clone().sub(orbit.target).normalize();
+  return { azimuth: THREE.MathUtils.radToDeg(Math.atan2(v.x, v.z)), elevation: THREE.MathUtils.radToDeg(Math.asin(v.y)) };
+}
+
+function place(target, distance, azimuth, elevation) {
+  orbit.target.copy(target);
+  camera.position.copy(direction(azimuth, elevation)).multiplyScalar(distance).add(target);
+  orbit.update();
+  render();
+}
+
+/** Frames a shot size, from the current angle unless one is given. */
+function frameShot(name, { azimuth, elevation } = angles()) {
+  let { height, width, drop } = SHOTS[name];
+  let target;
+  if (name === 'full') {
+    // fit whatever the pose is doing
+    rig.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(rig.root, true);
+    const size = box.getSize(new THREE.Vector3());
+    target = box.getCenter(new THREE.Vector3());
+    height = Math.max(24, size.y * 1.18);
+    width = Math.max(size.x, size.z) * 1.15;
+  } else {
+    target = headCentre();
+    target.y -= drop;
+  }
+  place(target, Math.max(height, width / camera.aspect) / (2 * halfTan()), azimuth, elevation);
+}
+
+// turns the camera around what it is looking at
+function turnTo(change) {
+  const now = { ...angles(), ...change };
+  place(orbit.target.clone(), camera.position.distanceTo(orbit.target), now.azimuth, now.elevation);
+}
+
+const fullBody = () => {
+  setRoll(0);
+  frameShot('full', { azimuth: 0, elevation: 4 });
+};
+const closeUp = () => frameShot('close', { azimuth: -32, elevation: -8 });
+$('#view').onclick = fullBody;
+
+function setLens(mm) {
+  const before = halfTan();
+  camera.fov = lensFov(mm);
+  camera.updateProjectionMatrix();
+  // move so the character stays the same size
+  camera.position.sub(orbit.target).multiplyScalar(before / halfTan()).add(orbit.target);
+  orbit.update();
+  $('#lens').value = mm;
+  $('#lens-out').textContent = `${mm} mm`;
+  pressed('[data-lens]', b => Number(b.dataset.lens) === mm);
+  render();
+}
+$('#lens').oninput = e => setLens(Number(e.target.value));
+
+function setRoll(degrees) {
+  studio.view.roll = degrees;
+  $('#roll').value = degrees;
+  $('#roll-out').textContent = `${degrees}°`;
+  render();
+}
+$('#roll').oninput = e => setRoll(Number(e.target.value));
+
+function setBlur(blur, shift = studio.view.shift) {
+  studio.view.blur = blur;
+  studio.view.shift = shift;
+  $('#dof').value = blur;
+  $('#dof-out').textContent = `${blur}%`;
+  $('#focus').value = shift;
+  $('#focus-out').textContent = shift;
+  $('#focus-rows').hidden = !blur;
+  blurPhoto(); // the background picture is behind everything, so it softens too
+  render();
+}
+$('#dof').oninput = e => setBlur(Number(e.target.value));
+$('#focus').oninput = e => setBlur(studio.view.blur, Number(e.target.value));
+$('#focus-head').onclick = () => {
+  focusPoint = null;
+  $('#focus-msg').textContent = 'Focus is on the head. Tap the character to move it.';
+  setBlur(studio.view.blur, 0);
+};
+
+function choices(box, entries, attribute, use) {
+  for (const [key, label] of entries) {
+    const button = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
+    button.dataset[attribute] = key;
+    button.onclick = () => use(key);
+    $(box).append(button);
+  }
+}
+const labels = table => Object.entries(table).map(([key, item]) => [key, item.label]);
+choices('#shots', labels(SHOTS), 'shot', name => frameShot(name));
+choices('#sides', labels(SIDES), 'side', name => turnTo({ azimuth: SIDES[name].azimuth }));
+choices('#heights', labels(HEIGHTS), 'angle', name => turnTo({ elevation: HEIGHTS[name].elevation }));
+choices('#lenses', Object.entries(LENSES).map(([mm, name]) => [mm, `${mm} ${name}`]), 'lens', mm => setLens(Number(mm)));
+
+$('#thirds').onchange = e => {
+  $('#grid-lines').hidden = !e.target.checked;
+};
+
+const phone = matchMedia('(max-width: 860px)');
+phone.addEventListener('change', () => resize());
+
+function resize() {
+  if (busy) return;
+  const ratio = SHAPES[shape];
+  // on phones the stage is as tall as the picture needs, with the tool buttons underneath
+  const narrow = phone.matches;
+  const room = narrow ? 60 : 0;
+  if (narrow) stage.style.height = `${Math.round(Math.min(stage.clientWidth / ratio, innerHeight * 0.55)) + room}px`;
+  else stage.style.height = '';
+  const w = Math.floor(Math.min(stage.clientWidth, (stage.clientHeight - room) * ratio));
+  const h = Math.floor(w / ratio);
+  if (w < 1 || h < 1) return;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(w, h, false);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  // the grid is a guide laid over the picture; it is never part of the saved file
+  Object.assign($('#grid-lines').style, {
+    width: `${w}px`, height: `${h}px`,
+    left: `${(stage.clientWidth - w) / 2}px`, top: `${(stage.clientHeight - room - h) / 2}px`,
+  });
+  studio.setSize(canvas.width, canvas.height, 4);
+  camera.aspect = ratio;
+  camera.updateProjectionMatrix();
+  coverBackground();
+  render();
+}
+new ResizeObserver(resize).observe(stage);
+
+function pressed(selector, test) {
+  for (const b of document.querySelectorAll(selector)) b.setAttribute('aria-pressed', test(b));
+}
+
+function setShape(next) {
+  shape = next;
+  pressed('[data-shape]', b => b.dataset.shape === shape);
+  resize();
+}
+for (const b of document.querySelectorAll('[data-shape]')) b.onclick = () => setShape(b.dataset.shape);
+
+// ---- background ----
+let backgroundName = 'golden';
+let photo = null; // the player's own picture, unblurred
+
+function setBackground(name) {
+  backgroundName = name;
+  const colors = BACKGROUNDS[name]?.colors;
+  studio.background.mode.value = name === 'photo' ? 2 : colors ? 1 : 0;
+  if (colors) {
+    studio.background.colorA.value.set(colors[0]);
+    studio.background.colorB.value.set(colors[1]);
+  }
+  pressed('[data-bg]', b => b.dataset.bg === name);
+  $('#blur-row').hidden = name !== 'photo';
+  $('#custom-row').hidden = name !== 'custom';
+  canvas.classList.toggle('checker', name === 'clear');
+  render();
+}
+
+const swatch = (css) => {
+  const el = document.createElement('span');
+  el.className = 'chip';
+  el.style.background = css;
+  return el;
+};
+const gradient = colors => (colors ? `linear-gradient(45deg, ${colors.join()})` : 'repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 10px 10px');
+
+for (const [name, b] of Object.entries(BACKGROUNDS)) {
+  const button = document.createElement('button');
+  button.dataset.bg = name;
+  button.append(swatch(gradient(b.colors)), b.label);
+  button.onclick = () => setBackground(name);
+  $('#backgrounds').append(button);
+}
+for (const [i, id] of ['#bg-a', '#bg-b'].entries()) {
+  $(id).value = BACKGROUNDS.custom.colors[i];
+  $(id).oninput = e => {
+    BACKGROUNDS.custom.colors[i] = e.target.value;
+    document.querySelector('[data-bg=custom] .chip').style.background = gradient(BACKGROUNDS.custom.colors);
+    setBackground('custom');
+  };
+}
+
+function coverBackground() {
+  if (!photo) return;
+  const ratio = SHAPES[shape], image = photo.width / photo.height;
+  studio.background.cover.value.set(Math.min(1, ratio / image), Math.min(1, image / ratio));
+}
+
+const scaled = (source, width, height) => {
+  const c = Object.assign(document.createElement('canvas'), { width, height });
+  c.getContext('2d').drawImage(source, 0, 0, width, height);
+  return c;
+};
+
+// shrinking and growing in halves blurs smoothly in every browser
+function blurPhoto() {
+  if (!photo) return;
+  const amount = Math.max(Number($('#blur').value), studio.view.blur * 0.7);
+  const smallest = Math.max(12, photo.width * (1 - amount / 100) ** 3);
+  let image = photo;
+  const sizes = [];
+  while (image.width / 2 >= smallest) {
+    sizes.push([image.width, image.height]);
+    image = scaled(image, Math.round(image.width / 2), Math.max(1, Math.round(image.height / 2)));
+  }
+  for (const [w, h] of sizes.reverse()) image = scaled(image, w, h);
+  studio.background.picture.value?.dispose();
+  const texture = new THREE.CanvasTexture(image);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  studio.background.picture.value = texture;
+  render();
+}
+$('#blur').oninput = e => { $('#blur-out').textContent = `${e.target.value}%`; blurPhoto(); };
+
+$('#photo-button').onclick = () => $('#photo').click();
+$('#photo').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024) throw new Error('type');
+    const bitmap = await createImageBitmap(file);
+    const k = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+    photo = scaled(bitmap, Math.max(1, Math.round(bitmap.width * k)), Math.max(1, Math.round(bitmap.height * k)));
+    coverBackground();
+    blurPhoto();
+    setBackground('photo');
+    $('#shot').textContent = '';
+  } catch {
+    $('#shot').textContent = 'That background could not be opened. Choose an image under 20 MB.';
+  }
+};
+
+// ---- lighting ----
+let lights = { ...LIGHTS.golden };
+const SLIDERS = {
+  brightness: '%', direction: '°', height: '°', strength: '%', glow: '%', ambient: '%', soft: '%',
+  rimLeftPower: '%', rimRightPower: '%', extraDirection: '°', extraHeight: '°', extraStrength: '%',
+  grade: '%', saturation: '%', grain: '%', vignette: '%',
+};
+const COLORS = ['color', 'sky', 'rimLeft', 'rimRight', 'extraColor'];
+
+function showLights() {
+  for (const [key, unit] of Object.entries(SLIDERS)) {
+    $(`#l-${key}`).value = lights[key];
+    $(`#l-${key}-out`).textContent = `${lights[key]}${unit}`;
+  }
+  for (const key of COLORS) $(`#l-${key}`).value = lights[key];
+  $('#l-extra').checked = lights.extra;
+  $('#extra-rows').hidden = !lights.extra;
+  studio.setLights(lights);
+  render();
+}
+
+function showGroup(group) {
+  pressed('[data-group]', b => b.dataset.group === group);
+  for (const b of document.querySelectorAll('[data-light]')) b.hidden = LIGHTS[b.dataset.light].group !== group;
+}
+
+function setLightPreset(name) {
+  lights = { ...LIGHTS[name] };
+  pressed('[data-light]', b => b.dataset.light === name);
+  showGroup(lights.group);
+  showLights();
+  if (backgroundName !== 'clear' && backgroundName !== 'photo') setBackground(lights.background);
+}
+
+for (const group of GROUPS) {
+  const button = Object.assign(document.createElement('button'), { textContent: group, onclick: () => showGroup(group) });
+  button.dataset.group = group;
+  $('#light-groups').append(button);
+}
+for (const [name, l] of Object.entries(LIGHTS)) {
+  const button = document.createElement('button');
+  button.dataset.light = name;
+  // a tiny picture of the look: its background, both rims and the main light
+  button.append(swatch(`radial-gradient(circle at 50% 55%, ${l.color} 0 24%, transparent 27%),
+    linear-gradient(90deg, ${l.rimLeft} 0 8%, transparent 32% 68%, ${l.rimRight} 92%), ${gradient(BACKGROUNDS[l.background].colors)}`), l.label);
+  button.onclick = () => setLightPreset(name);
+  $('#lights').append(button);
+}
+for (const key of Object.keys(SLIDERS)) {
+  $(`#l-${key}`).oninput = e => { lights[key] = Number(e.target.value); showLights(); };
+}
+for (const key of COLORS) {
+  $(`#l-${key}`).oninput = e => { lights[key] = e.target.value; showLights(); };
+}
+$('#l-extra').onchange = e => { lights.extra = e.target.checked; showLights(); };
+$('#floor').onchange = e => { floor.visible = e.target.checked; render(); };
+
+// the look from the sample pictures in one click
+$('#profile').onclick = () => {
+  setPose(standing());
+  commit();
+  setBackground('golden');
+  setLightPreset('golden');
+  setShape('1:1');
+  setLens(85);
+  closeUp();
+};
+
+// ---- take picture ----
+let size = 1440;
+for (const b of document.querySelectorAll('[data-size]')) {
+  b.onclick = () => { size = Number(b.dataset.size); pressed('[data-size]', x => x === b); };
+}
+
+async function takePicture() {
+  if (busy) return;
+  const [width, height] = pictureSize(shape, size);
+  const button = $('#take'), status = $('#shot');
+  if (Math.max(width, height) > studio.maxSize) {
+    status.textContent = 'This device cannot make a picture that big. Choose a smaller size.';
+    return;
+  }
+  busy = true;
+  for (const el of document.querySelectorAll('main, header')) el.inert = true;
+  try {
+    const gl = renderer.getContext();
+    gl.getError();
+    renderer.setPixelRatio(1);
+    renderer.setSize(width, height, false);
+    studio.setSize(width, height, 0);
+    highlight(false);
+    const total = studio.samples * 2;
+    for (let i = 0; i < total; i++) {
+      studio.accumulate(i);
+      if (i % 4 === 3) {
+        button.textContent = `Taking picture ${Math.round((i / total) * 100)}%`;
+        studio.present();
+        await new Promise(r => setTimeout(r));
+        if (gl.isContextLost() || gl.getError() === gl.OUT_OF_MEMORY) throw new Error('memory');
+      }
+    }
+    studio.present();
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+    if (!blob) throw new Error('blob');
+    const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `posecraft-${width}x${height}.png` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    status.textContent = `Saved ${link.download} to your downloads.`;
+  } catch (e) {
+    console.warn(e);
+    status.textContent = 'The picture could not be made at this size. Try a smaller one.';
+  } finally {
+    busy = false;
+    for (const el of document.querySelectorAll('main, header')) el.inert = false;
+    button.textContent = 'Take picture';
+    resize();
+  }
+}
+$('#take').onclick = takePicture;
+
+// ---- preset and saved poses ----
+function usePose(next) {
+  setPose(structuredClone(next));
+  commit();
+}
+for (const b of document.querySelectorAll('[data-pose]')) b.onclick = () => usePose(PRESETS[b.dataset.pose]);
+$('#random').onclick = () => usePose(randomPose());
+
+let storage = null;
+try { storage = window.localStorage; } catch { /* storage blocked */ }
+
+/** A named list the player can save to, use and delete from. current() returns the value to save. */
+function savedList({ kind, noun, list, form, input, message, current, use }) {
+  let items = storage ? loadList(storage, kind) : [];
+  const say = text => { $(message).textContent = text; };
+
+  function show() {
+    $(list).replaceChildren(...items.map((item, i) => {
+      const row = document.createElement('li');
+      const open = Object.assign(document.createElement('button'), { type: 'button', textContent: item.name, onclick: () => use(item[kind]) });
+      const remove = Object.assign(document.createElement('button'), {
+        type: 'button', textContent: 'Delete',
+        onclick: () => { if (confirm(`Delete the ${noun} "${item.name}"?`)) keep(items.filter((_, k) => k !== i), 'Deleted.'); },
+      });
+      remove.setAttribute('aria-label', `Delete ${item.name}`);
+      row.append(open, remove);
+      return row;
+    }));
+  }
+
+  function keep(next, text) {
+    try {
+      storeList(storage, kind, next);
+      items = next;
+      say(text);
+    } catch {
+      say(`This browser would not store the ${noun}. Private windows often block it.`);
+    }
+    show();
+  }
+
+  $(form).onsubmit = e => {
+    e.preventDefault();
+    const name = $(input).value.trim() || `${noun[0].toUpperCase()}${noun.slice(1)} ${items.length + 1}`;
+    const others = items.filter(p => p.name !== name);
+    if (others.length >= LIMIT) {
+      say(`You have ${LIMIT} saved. Delete one first.`);
+      return;
+    }
+    keep([...others, { name, [kind]: current() }], `Saved "${name}".`);
+    $(input).value = '';
+  };
+  show();
+}
+
+savedList({
+  kind: 'pose', noun: 'pose', list: '#saved', form: '#save', input: '#pose-name', message: '#pose-msg',
+  current: () => structuredClone(pose), use: usePose,
+});
+savedList({
+  kind: 'camera', noun: 'camera', list: '#cameras', form: '#save-camera', input: '#camera-name', message: '#camera-msg',
+  current: () => cleanCamera({
+    position: camera.position.toArray(), target: orbit.target.toArray(), lens: Number($('#lens').value),
+    roll: studio.view.roll, blur: studio.view.blur, focus: studio.view.shift, shape,
+  }),
+  use: saved => {
+    setShape(saved.shape);
+    setLens(saved.lens);
+    setRoll(saved.roll);
+    setBlur(saved.blur, saved.focus);
+    orbit.target.fromArray(saved.target);
+    camera.position.fromArray(saved.position);
+    orbit.update();
+    render();
+  },
+});
+
+// ---- username lookup ----
+$('#lookup').onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  $('#msg').textContent = 'Looking up…';
+  try {
+    const found = await fetchSkin($('#username').value);
+    const next = await readSkin(found.blob);
+    setSkin({ ...next, slim: !next.legacy && found.slim });
+    $('#msg').textContent = `Loaded ${found.name}'s skin.`;
+  } catch (error) {
+    $('#msg').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
+// ---- phone tabs ----
+for (const b of document.querySelectorAll('[data-show]')) {
+  b.onclick = () => {
+    $('main').dataset.tab = b.dataset.show;
+    pressed('[data-show]', x => x === b);
+  };
+}
+
+// ---- offline support ----
+if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(e => console.warn(e));
+
+// ---- skin loading ----
+async function load(file) {
+  if (!file) return;
+  try {
+    setSkin(await readSkin(file));
+    $('#msg').textContent = `Loaded ${file.name}.`;
+  } catch (e) {
+    $('#msg').textContent = e.message;
+  }
+}
+$('#file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
+$('.drop').onclick = () => $('#file').click();
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); if (!busy) load(e.dataTransfer.files[0]); });
+for (const b of document.querySelectorAll('[data-arm]')) b.onclick = () => setSkin({ ...skin, slim: b.dataset.arm === 'slim' });
+
+camera.fov = lensFov(50);
+camera.updateProjectionMatrix();
+setBackground('golden');
+setLightPreset('golden');
+setSkin(placeholderSkin());
+select(selected);
+setShape('16:9');
+fullBody();
+$('#undo').disabled = true;

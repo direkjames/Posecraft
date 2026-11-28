@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Posecraft: pose your Minecraft skin</title>
+<meta name="description" content="Upload your Minecraft skin and pose it in 3D, with bending elbows, knees and waist.">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<meta name="theme-color" content="#f6f4f1">
+</head>
+<body>
+<header>
+  <img src="./icon.svg" alt="">
+  <h1>Posecraft</h1>
+  <div class="seg theme" role="group" aria-label="Theme">
+    <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
+  </div>
+  <button id="take" class="primary">Take picture</button>
+</header>
+<main data-tab="skin">
+  <aside aria-label="Skin and poses">
+    <section data-tab="skin">
+      <h2>Your skin</h2>
+      <button class="drop">Drop a skin PNG or choose a file</button>
+      <input id="file" type="file" accept="image/png" hidden>
+      <form id="lookup">
+        <label for="username">Or look up a username</label>
+        <div class="field"><input id="username" type="text" maxlength="16" autocomplete="off" spellcheck="false"><button>Load</button></div>
+        <p class="small">Sends the name to playerdb.co.</p>
+      </form>
+      <p id="msg" role="status">Showing a sample skin.</p>
+      <h2>Arm width</h2>
+      <div class="seg" role="group" aria-label="Arm width"><button data-arm="classic">Classic</button><button data-arm="slim">Slim</button></div>
+      <label><input id="solid" type="checkbox" checked> 3D outer layer</label>
+      <button id="profile" class="wide">Profile shot</button>
+    </section>
+    <section data-tab="pose">
+      <h2>Poses</h2>
+      <div class="poses" role="group" aria-label="Preset poses">
+        <button data-pose="Stand"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M15 5h6M18 12v15M18 15l-6 11M18 15l6 11M18 27l-4 15M18 27l4 15"/></svg>Stand</button>
+        <button data-pose="Wave"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M15 5h6M18 12v14M18 15l-9 5 1 8M18 15l11-12M18 26l-7 8-1 8M18 26l8 7v9"/></svg>Wave</button>
+        <button data-pose="Run"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M19 7h6M20 13l-5 13M19 16l-11 2-3-6M19 16l7 7 6-3M15 26l-9 5 2 10M15 26l11 3 3 11"/></svg>Run</button>
+        <button data-pose="Hero"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M15 5h6M18 12v14M18 16l-10 3 7 5M18 16l10 3-7 5M18 26l-5 16M18 26l5 16"/></svg>Hero</button>
+        <button data-pose="Crouch"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M15 12h6M18 19v11M18 22H6v-6M18 22h12v-6M18 30l-10 3 3 9M18 30l10 3-3 9"/></svg>Crouch</button>
+        <button data-pose="Jump"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M15 9h6M18 16v12M18 18L7 6M18 18L29 6M18 28L8 33l2 8M18 28l10 3v8"/></svg>Jump</button>
+        <button data-pose="Sit"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M9 12h6M12 19v18M12 23l-7 12M12 37h22"/></svg>Sit</button>
+        <button id="random"><svg viewBox="0 0 36 44" aria-hidden="true"><path d="M6 10h24v24H6zM12 16h1M23 16h1M18 22h1M12 28h1M23 28h1"/></svg>Random</button>
+      </div>
+      <form id="save">
+        <label for="pose-name">Save this pose</label>
+        <div class="field"><input id="pose-name" type="text" maxlength="30" autocomplete="off" placeholder="Name"><button>Save</button></div>
+      </form>
+      <ul id="saved" class="saved" aria-label="Your saved poses"></ul>
+      <p id="pose-msg" role="status" class="small"></p>
+    </section>
+    <p class="hint">Drag a body part to pose it. Drag the background to look around, and scroll or pinch to zoom. To move the camera, right-drag, Shift-drag, use two fingers on the background, press Move, or click the picture and use the arrow keys.</p>
+  </aside>
+
+  <nav class="tabs" aria-label="Tools">
+    <button data-show="skin" aria-pressed="true">Skin</button><button data-show="pose" aria-pressed="false">Pose</button><button data-show="light" aria-pressed="false">Light</button><button data-show="camera" aria-pressed="false">Camera</button><button data-show="scene" aria-pressed="false">Scene</button>
+  </nav>
+
+  <div class="stage">
+    <div id="grid-lines" aria-hidden="true" hidden></div>
+    <span class="tag" aria-live="polite"></span>
+    <div class="tools"><button id="undo">Undo</button><button id="mirror">Mirror</button><button id="stand">Stand</button><button id="move" aria-pressed="false">Move</button><button id="view">Reset view</button></div>
+  </div>
+
+  <aside aria-label="Pose and picture">
+    <section data-tab="pose">
+      <h2><label for="part">Part</label></h2>
+      <select id="part"></select>
+      <div id="sliders"></div>
+      <label><input id="limits" type="checkbox" checked> Keep joints within limits</label>
+    </section>
+    <section data-tab="light">
+      <h2>Lighting</h2>
+      <div class="groups" id="light-groups" role="group" aria-label="Preset groups"></div>
+      <div class="looks" id="lights" role="group" aria-label="Lighting presets"></div>
+      <label for="l-brightness" class="row">Brightness<output id="l-brightness-out"></output></label><input id="l-brightness" type="range" min="50" max="180">
+      <label for="l-direction" class="row">Light direction<output id="l-direction-out"></output></label><input id="l-direction" type="range" min="-180" max="180">
+      <label for="l-height" class="row">Light height<output id="l-height-out"></output></label><input id="l-height" type="range" min="-60" max="85">
+      <label for="l-strength" class="row">Strength<output id="l-strength-out"></output></label><input id="l-strength" type="range" min="0" max="200">
+      <label for="l-glow" class="row">Glow<output id="l-glow-out"></output></label><input id="l-glow" type="range" min="0" max="100">
+      <label class="row" for="l-color">Light color<input id="l-color" type="color"></label>
+      <label><input id="floor" type="checkbox" checked> Floor shadow</label>
+      <details>
+        <summary>Advanced</summary>
+      <label for="l-ambient" class="row">Shadow fill<output id="l-ambient-out"></output></label><input id="l-ambient" type="range" min="0" max="200">
+      <label for="l-soft" class="row">Shadow softness<output id="l-soft-out"></output></label><input id="l-soft" type="range" min="0" max="300">
+      <label class="row" for="l-sky">Fill color<input id="l-sky" type="color"></label>
+      <label for="l-rimLeftPower" class="row">Left rim<output id="l-rimLeftPower-out"></output></label><input id="l-rimLeftPower" type="range" min="0" max="250">
+      <label class="row" for="l-rimLeft">Left rim color<input id="l-rimLeft" type="color"></label>
+      <label for="l-rimRightPower" class="row">Right rim<output id="l-rimRightPower-out"></output></label><input id="l-rimRightPower" type="range" min="0" max="250">
+      <label class="row" for="l-rimRight">Right rim color<input id="l-rimRight" type="color"></label>
+      <label><input id="l-extra" type="checkbox"> Extra light</label>
+      <div id="extra-rows">
+      <label for="l-extraDirection" class="row">Extra direction<output id="l-extraDirection-out"></output></label><input id="l-extraDirection" type="range" min="-180" max="180">
+      <label for="l-extraHeight" class="row">Extra height<output id="l-extraHeight-out"></output></label><input id="l-extraHeight" type="range" min="-60" max="85">
+      <label for="l-extraStrength" class="row">Extra strength<output id="l-extraStrength-out"></output></label><input id="l-extraStrength" type="range" min="0" max="200">
+      <label class="row" for="l-extraColor">Extra color<input id="l-extraColor" type="color"></label>
+      </div>
+      </details>
+    </section>
+    <section data-tab="light">
+      <h2>Film effects</h2>
+      <label for="l-grade" class="row">Color grade<output id="l-grade-out"></output></label><input id="l-grade" type="range" min="0" max="100">
+      <label for="l-saturation" class="row">Saturation<output id="l-saturation-out"></output></label><input id="l-saturation" type="range" min="0" max="160">
+      <label for="l-grain" class="row">Grain<output id="l-grain-out"></output></label><input id="l-grain" type="range" min="0" max="100">
+      <label for="l-vignette" class="row">Vignette<output id="l-vignette-out"></output></label><input id="l-vignette" type="range" min="0" max="100">
+    </section>
+    <section data-tab="scene">
+      <h2>Background</h2>
+      <div class="looks" id="backgrounds" role="group" aria-label="Background"></div>
+      <div id="custom-row" class="field" hidden>
+        <label class="row">Bottom<input id="bg-a" type="color" aria-label="Custom background, bottom color"></label>
+        <label class="row">Top<input id="bg-b" type="color" aria-label="Custom background, top color"></label>
+      </div>
+      <button id="photo-button" class="wide" data-bg="photo">Use your own picture</button>
+      <input id="photo" type="file" accept="image/*" hidden>
+      <div id="blur-row" hidden>
+        <label for="blur" class="row">Background blur<output id="blur-out">20%</output></label><input id="blur" type="range" value="20" max="100">
+      </div>
+    </section>
+    <section data-tab="camera">
+      <h2>Camera</h2>
+      <h3>Shot size</h3>
+      <div class="choices" id="shots" role="group" aria-label="Shot size"></div>
+      <h3>Side</h3>
+      <div class="choices" id="sides" role="group" aria-label="Side"></div>
+      <h3>Height</h3>
+      <div class="choices" id="heights" role="group" aria-label="Height"></div>
+      <h3>Lens</h3>
+      <div class="choices" id="lenses" role="group" aria-label="Lens"></div>
+      <label for="lens" class="row">Focal length<output id="lens-out">50 mm</output></label><input id="lens" type="range" min="14" max="200" value="50">
+      <label for="roll" class="row">Roll<output id="roll-out">0°</output></label><input id="roll" type="range" min="-45" max="45" value="0">
+      <label for="dof" class="row">Depth of field<output id="dof-out">0%</output></label><input id="dof" type="range" min="0" max="100" value="0">
+      <div id="focus-rows" hidden>
+        <p class="small" id="focus-msg" role="status">Focus is on the head. Tap the character to move it.</p>
+      <label for="focus" class="row">Focus nearer or farther<output id="focus-out">0</output></label><input id="focus" type="range" min="-30" max="30" value="0">
+        <button id="focus-head" class="wide">Focus on head</button>
+      </div>
+      <label><input id="thirds" type="checkbox"> Rule-of-thirds grid</label>
+      <h3>Picture shape</h3>
+      <div class="choices" role="group" aria-label="Picture shape"><button data-shape="16:9">16:9</button><button data-shape="4:3">4:3</button><button data-shape="1:1">1:1</button><button data-shape="4:5">4:5</button><button data-shape="9:16">9:16</button></div>
+      <form id="save-camera">
+        <label for="camera-name">Save this camera</label>
+        <div class="field"><input id="camera-name" type="text" maxlength="30" autocomplete="off" placeholder="Name"><button>Save</button></div>
+      </form>
+      <ul id="cameras" class="saved" aria-label="Your saved cameras"></ul>
+      <p id="camera-msg" role="status" class="small"></p>
+    </section>
+    <section data-tab="scene">
+      <h2>Picture size</h2>
+      <div class="seg" role="group" aria-label="Picture size"><button data-size="1080" aria-pressed="false">1080p</button><button data-size="1440" aria-pressed="true">1440p</button><button data-size="2160" aria-pressed="false">4K</button></div>
+      <p id="shot" role="status" class="hint"></p>
+    </section>
+  </aside>
+</main>
+<footer>Your skin and pictures stay on your device; a username lookup sends only the name to playerdb.co. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.</footer>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
