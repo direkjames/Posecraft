@@ -29,8 +29,6 @@ jobs:
         uses: actions/configure-pages@v5
       - name: Install dependencies
         run: npm ci
-      - name: Exclude private Minecraft assets from public build
-        run: rm -rf src/mc
       - name: Build website
         run: npm run build
       - name: Upload website
