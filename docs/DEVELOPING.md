@@ -3,6 +3,7 @@
 ```powershell
 npm install
 npm run textures
+npm run thumbs
 npm run dev
 npm test
 npm run build
@@ -31,7 +32,10 @@ npm run build
 | `src/saved.js` | Saved poses and cameras |
 | `src/lookup.js` | Username to skin |
 | `src/main.js` | Controls |
+| `tools/make-thumbs.mjs` | Renders the pictures on the pose, lighting and template buttons |
 
 Files added to `public/` must also be listed in `vite.config.js`, or they are not available offline.
 
 `npm run textures` fills `src/mc/` from your 26.3 jar (or pass a jar path after `--`). Those files are Mojang's: they are ignored by git, and a build that includes them must not be published openly.
+
+`npm run thumbs` needs Edge or Chrome and takes a few minutes. Run it after changing a pose, lighting look or template. Pose and lighting pictures are in `src/thumbs/` and committed. Template pictures show game textures, so they go to `src/mc/thumbs/`, which git ignores; without them the template buttons show names only.

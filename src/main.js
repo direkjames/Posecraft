@@ -22,6 +22,12 @@ import './style.css';
 
 const $ = s => document.querySelector(s);
 
+// pictures for buttons, made by tools/make-thumbs.mjs; the ones showing game textures stay out of git (src/mc/)
+const thumbFiles = import.meta.glob(['./thumbs/*.webp', './mc/thumbs/*.webp'], { eager: true, query: '?url', import: 'default' });
+const thumbs = Object.fromEntries(Object.entries(thumbFiles).map(([path, url]) => [path.replace(/^.*\/|\.webp$/g, ''), url]));
+const slug = name => name.replaceAll(' ', '-');
+const thumb = name => (thumbs[name] ? Object.assign(new Image(), { src: thumbs[name], alt: '', loading: 'lazy' }) : null);
+
 // ---- theme ----
 const dark = matchMedia('(prefers-color-scheme: dark)');
 let themeChoice = 'light';
@@ -210,24 +216,31 @@ function commit() {
 }
 
 // ---- the cast ----
+function face(skin) {
+  const c = Object.assign(document.createElement('canvas'), { width: 8, height: 8 });
+  const g = c.getContext('2d');
+  g.drawImage(skin.canvas, 8, 8, 8, 8, 0, 0, 8, 8);
+  g.drawImage(skin.canvas, 40, 8, 8, 8, 0, 0, 8, 8); // hat layer
+  return c;
+}
+
 function showCast() {
   $('#cast').replaceChildren(...players.map((p, i) => {
     const row = document.createElement('li');
-    const button = (textContent, onclick, label) => {
-      const b = Object.assign(document.createElement('button'), { type: 'button', textContent, onclick });
-      if (label) b.setAttribute('aria-label', label);
-      return b;
-    };
-    const pick = button(p.name, () => setActive(i));
+    const pick = Object.assign(document.createElement('button'), { type: 'button', title: p.name, onclick: () => setActive(i) });
     pick.setAttribute('aria-pressed', i === active);
-    const hide = button(p.hidden ? 'Show' : 'Hide', () => { p.hidden = !p.hidden; showCast(); refresh(); commit(); }, `${p.hidden ? 'Show' : 'Hide'} ${p.name}`);
-    const remove = button('Remove', () => removePlayer(i), `Remove ${p.name}`);
-    remove.disabled = players.length === 1;
-    row.append(pick, hide, remove);
+    pick.setAttribute('aria-label', p.hidden ? `${p.name}, hidden` : p.name);
+    pick.classList.toggle('off', p.hidden);
+    pick.append(face(p.skin), Object.assign(document.createElement('span'), { textContent: p.name }));
+    row.append(pick);
     return row;
   }));
   $('#add-player').disabled = $('#copy-player').disabled = players.length >= MAX_PLAYERS;
+  $('#hide-player').textContent = me().hidden ? 'Show' : 'Hide';
+  $('#remove-player').disabled = players.length === 1;
 }
+$('#hide-player').onclick = () => { me().hidden = !me().hidden; showCast(); refresh(); commit(); };
+$('#remove-player').onclick = () => removePlayer(active);
 
 // everything in the panels that belongs to one player
 function showPlayer() {
@@ -307,7 +320,6 @@ for (const [id, j] of Object.entries(JOINTS)) part.add(new Option(j.label, id));
 function select(id) {
   selected = id;
   part.value = id;
-  $('.tag').textContent = `${players.length > 1 ? me().name + ': ' : ''}${JOINTS[id].label} selected`;
   const box = $('#sliders');
   box.replaceChildren(...JOINTS[id].axes.map(a => {
     const [min, max] = limited ? [a.min, a.max] : a.free;
@@ -323,6 +335,11 @@ function select(id) {
   render();
 }
 
+// says what was picked, only when the player picked it
+function announce() {
+  $('.tag').textContent = `${players.length > 1 ? me().name + ': ' : ''}${JOINTS[selected].label} selected`;
+}
+
 function syncSliders() {
   for (const input of document.querySelectorAll('#sliders input')) {
     input.value = me().pose[selected][input.dataset.key];
@@ -336,7 +353,7 @@ function setPose(next) {
   refresh();
 }
 
-part.onchange = () => select(part.value);
+part.onchange = () => { select(part.value); announce(); };
 $('#limits').onchange = e => {
   limited = e.target.checked;
   if (limited) {
@@ -448,6 +465,7 @@ canvas.addEventListener('pointerdown', e => {
   const who = players.findIndex(p => p.id === h.object.userData.player);
   selected = id;
   setActive(who);
+  announce();
   canvas.setPointerCapture(e.pointerId);
   drag = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, start: { ...me().pose[id] }, point: h.point };
   if (placing) {
@@ -512,17 +530,25 @@ for (const type of ['pointerup', 'pointercancel']) {
 orbit = new OrbitControls(camera, canvas);
 orbit.listenToKeyEvents(canvas);
 orbit.keyPanSpeed = 24;
+const HINTS = {
+  pose: 'Drag a body part to pose it. Drag the background to look around.',
+  place: 'Drag a player or a prop to slide it along the floor.',
+  camera: 'Drag to move the camera. Scroll or pinch to zoom.',
+};
 function setTool(move, place) {
   moving = move;
   placing = place;
+  $('#pose-tool').setAttribute('aria-pressed', !moving && !placing);
   $('#move').setAttribute('aria-pressed', moving);
   $('#place').setAttribute('aria-pressed', placing);
+  $('.tag').textContent = moving ? HINTS.camera : placing ? HINTS.place : HINTS.pose;
   orbit.mouseButtons.LEFT = moving ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
   orbit.touches.ONE = moving ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
   canvas.style.cursor = moving ? 'move' : placing ? 'grab' : '';
 }
-$('#move').onclick = () => setTool(!moving, false);
-$('#place').onclick = () => setTool(false, !placing);
+$('#pose-tool').onclick = () => setTool(false, false);
+$('#move').onclick = () => setTool(true, false);
+$('#place').onclick = () => setTool(false, true);
 orbit.minDistance = 4;
 orbit.maxDistance = 2500;
 orbit.maxPolarAngle = Math.PI * 0.8;
@@ -660,7 +686,7 @@ function resize() {
   // on phones the stage is as tall as the picture needs, with the tool buttons underneath
   const narrow = phone.matches;
   const room = narrow ? 60 : 0;
-  if (narrow) stage.style.height = `${Math.round(Math.min(stage.clientWidth / ratio, innerHeight * 0.55)) + room}px`;
+  if (narrow) stage.style.height = `${Math.round(Math.min(stage.clientWidth / ratio, innerHeight * 0.45)) + room}px`;
   else stage.style.height = '';
   const w = Math.floor(Math.min(stage.clientWidth, (stage.clientHeight - room) * ratio));
   const h = Math.floor(w / ratio);
@@ -851,7 +877,8 @@ for (const [name, l] of Object.entries(LIGHTS)) {
   const button = document.createElement('button');
   button.dataset.light = name;
   // a tiny picture of the look: its background, both rims and the main light
-  button.append(swatch(`radial-gradient(circle at 50% 55%, ${l.color} 0 24%, transparent 27%),
+  // without a rendered picture: a tiny drawing of the background, both rims and the main light
+  button.append(thumb(`light-${name}`) ?? swatch(`radial-gradient(circle at 50% 55%, ${l.color} 0 24%, transparent 27%),
     linear-gradient(90deg, ${l.rimLeft} 0 8%, transparent 32% 68%, ${l.rimRight} 92%), ${gradient(BACKGROUNDS[l.background].colors)}`), l.label);
   button.onclick = () => setLightPreset(name);
   $('#lights').append(button);
@@ -945,6 +972,8 @@ function poseButton(name, pose, onclick) {
   button.dataset.pose = name;
   button.innerHTML = `<svg viewBox="0 0 36 44" aria-hidden="true"><path d="${stickFigure(pose)}"/></svg><span></span>`;
   button.lastChild.textContent = name;
+  const picture = thumb(`${poseGroup === 'Duo' ? 'duo' : 'pose'}-${slug(name)}`);
+  if (picture) button.firstChild.replaceWith(picture);
   return button;
 }
 
@@ -1003,10 +1032,26 @@ choices('#items', itemChoices, 'item', type => {
   if (type === 'custom') $('#item-file').click();
   else setItem(type === 'none' ? null : { type });
 });
+// item buttons show the game's own pictures, once they have loaded
+function itemIcons() {
+  for (const b of document.querySelectorAll('[data-item]')) {
+    const item = ITEMS[b.dataset.item];
+    if (!item) continue;
+    const name = b.dataset.item;
+    const source = name === 'shield' ? art.shield_base_nopattern : name === 'torch' || name === 'block' ? art[name] : art[item.texture];
+    if (!source) continue;
+    // the shield and the block are sheets: take just their front
+    const [x, y, w, h] = name === 'shield' ? [1, 1, 12, 22] : name === 'block' ? [0, 0, 16, 16] : [0, 0, source.width, source.height];
+    const icon = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    icon.getContext('2d').drawImage(source, x, y, w, h, 0, 0, w, h);
+    b.prepend(icon);
+  }
+}
 loadTextures().catch(e => { console.warn(e); return null; }).then(found => {
   art = found;
   if (!art) $('#item-msg').textContent = 'Item textures are missing. Run "npm run textures" in the project, then reload.';
   view3d.setArt(art);
+  if (art) itemIcons();
   if (!art) $('#world-msg').textContent = 'Ground and props need the textures: run "npm run textures", then reload.';
   for (const p of players) if (p.built) p.built.r = p.built.l = null;
   refresh();
@@ -1206,12 +1251,45 @@ $('#lookup').onsubmit = async e => {
   }
 };
 
-// ---- phone tabs ----
+// ---- sections ----
 for (const b of document.querySelectorAll('[data-show]')) {
   b.onclick = () => {
     $('main').dataset.tab = b.dataset.show;
     pressed('[data-show]', x => x === b);
+    $('aside').scrollTop = 0;
   };
+}
+function showSub(name) {
+  $('main').dataset.sub = name;
+  pressed('[data-subshow]', b => b.dataset.subshow === name);
+}
+for (const b of document.querySelectorAll('[data-subshow]')) b.onclick = () => showSub(b.dataset.subshow);
+
+// ---- menus ----
+// popovers give closing and the keyboard for free; they only need putting next to their button
+for (const menu of document.querySelectorAll('.menu')) {
+  menu.addEventListener('toggle', e => {
+    if (e.newState !== 'open') return;
+    const from = document.querySelector(`[popovertarget="${menu.id}"]`).getBoundingClientRect();
+    const below = from.bottom + 6;
+    menu.style.left = `${Math.max(8, Math.min(from.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, below + menu.offsetHeight > innerHeight - 8 ? from.top - menu.offsetHeight - 6 : below)}px`;
+  });
+  // a choice closes its menu; the theme and size switches stay open to show what is chosen
+  menu.addEventListener('click', e => {
+    const button = e.target.closest('button');
+    if (button && !button.closest('.theme') && !button.dataset.template) menu.hidePopover();
+  });
+}
+
+// hints and messages over the picture go away by themselves
+for (const message of document.querySelectorAll('.toasts p, .tag')) {
+  let timer = 0;
+  new MutationObserver(() => {
+    clearTimeout(timer);
+    message.hidden = false;
+    timer = setTimeout(() => { message.hidden = true; }, 7000);
+  }).observe(message, { childList: true });
 }
 
 // ---- world ----
@@ -1455,12 +1533,20 @@ async function useTemplate(name) {
     orbit.update();
     render();
   }
-  $('#template-msg').textContent = `${t.label} applied. Restore previous brings your scene back.`;
+  $('#template-msg').textContent = `${t.label} applied. Restore previous, in the menu, brings your scene back.`;
+  $('#file-msg').textContent = '';
 }
-choices('#templates', Object.entries(TEMPLATES).map(([key, t]) => [key, t.label]), 'template', useTemplate);
+choices('#templates', Object.entries(TEMPLATES).map(([key, t]) => [key, t.label]), 'template', name => {
+  $('#template-menu').hidePopover();
+  useTemplate(name);
+});
+for (const b of document.querySelectorAll('[data-template]')) {
+  const picture = thumb(`template-${b.dataset.template}`);
+  if (picture) b.prepend(picture);
+}
 
 let blank; // the scene the app starts with
-$('#new-scene').onclick = () => replaceScene(blank, 'Started a new scene. Restore previous brings the old one back.');
+$('#new-scene').onclick = () => replaceScene(blank, 'Started a new scene. Restore previous, in the menu, brings the old one back.');
 $('#restore-scene').onclick = async () => {
   try {
     await replaceScene(cleanScene(await readScene('previous')), 'Brought the previous scene back.');
@@ -1536,7 +1622,13 @@ async function load(file) {
 $('#file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
 $('.drop').onclick = () => $('#file').click();
 addEventListener('dragover', e => e.preventDefault());
-addEventListener('drop', e => { e.preventDefault(); if (!busy) load(e.dataTransfer.files[0]); });
+addEventListener('drop', e => {
+  e.preventDefault();
+  if (busy) return;
+  $('[data-show=characters]').click();
+  showSub('skin');
+  load(e.dataTransfer.files[0]);
+});
 for (const b of document.querySelectorAll('[data-arm]')) b.onclick = () => setSkin({ ...me().skin, slim: b.dataset.arm === 'slim' });
 
 camera.fov = lensFov(50);
@@ -1549,5 +1641,6 @@ setActive(0);
 committed = current();
 setShape('16:9');
 fullBody();
+setTool(false, false);
 restoreAutosave();
 $('#undo').disabled = true;

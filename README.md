@@ -43,11 +43,16 @@ It is free, needs no account, and keeps your skin and pictures on your device.
 
 ## Getting started
 
-1. Open Posecraft in your browser.
-2. Drop in your skin PNG, or type your username and press **Load**.
-3. Drag a body part to pose it, or pick a preset pose.
-4. Choose the lighting, background and camera. **Profile shot** sets up a close-up in one click.
-5. Press **Take picture**.
+1. Open Posecraft in your browser. **Templates** is the quickest start.
+2. Under **Characters**, drop in your skin PNG on **Skin**, or type your username and press **Load**.
+3. Pick a pose on **Pose**, or drag a body part. **Items** puts something in either hand.
+4. Choose a background and props under **World**, a look under **Light**, and the framing under **Camera**.
+5. Press **Take picture**. The arrow beside it sets the size.
+
+The switch under the picture sets what dragging does: **Pose** a body part, **Place** a player or prop, or move the **Camera**.
+Finer controls are folded under the **Fine-tune** headings, and saving, opening and the theme are in the top menu.
+
+![The Posecraft screen with pose choices beside the picture](docs/screenshots/app.png)
 
 ## Requirements
 
