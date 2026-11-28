@@ -19,6 +19,7 @@ It is free, needs no account, and keeps your skin and pictures on your device.
 ## Features
 
 - Load a skin by uploading the PNG or typing a Minecraft Java username.
+- Start from a template: profile, thumbnail, versus, duo, squad, hero, mining, camp, Nether or winter.
 - Put up to four players in one picture, each with their own skin and pose.
 - Slide, turn, lift, resize, duplicate or hide each player.
 - Bend elbows, knees and the waist, and move the head, arms, legs and body.

@@ -9,6 +9,8 @@ import { RANGES, ITEM_RANGES, CAPE_RANGES, VERSION, cleanGear, cleanScene, clean
 import { MAX_PLAYERS, bounds, clampPlace, freeSpot, newPlayer, snapshot, signature } from '../src/cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from '../src/presets.js';
 import { readFileSync } from 'node:fs';
+import { TEMPLATES, templateScene } from '../src/templates.js';
+import { SHOTS } from '../src/camera.js';
 import { MAX_PROPS, PROP_RANGES, PARTICLE_RANGES, OUTLINE_RANGES, emptyWorld, cleanWorld, newProp, particlePlaces } from '../src/world.js';
 import { ITEMS, TORCH_FLAME, TORCH_STICK, BLOCK_FACES, extrude, box } from '../src/props.js';
 
@@ -354,4 +356,31 @@ test('world data is checked, and particles repeat for the same seed', () => {
   const old = goodScene();
   delete old.world;
   assert.deepEqual(cleanScene(old).world, emptyWorld());
+});
+
+test('every template is a valid scene and keeps the skins in order', () => {
+  const png = letter => ({ png: `data:image/png;base64,${letter.repeat(8)}`, slim: false });
+  const mine = goodScene();
+  mine.skins = [png('A'), png('B')];
+  mine.players = [{ ...mine.players[0], name: 'first', skin: 0 }, { ...mine.players[0], name: 'second', skin: 1 }];
+  const sample = png('C');
+  assert.equal(Object.keys(TEMPLATES).length, 10);
+  for (const [name, t] of Object.entries(TEMPLATES)) {
+    assert.ok(t.shot in SHOTS && t.shape in SHAPES && t.light in LIGHTS, name);
+    for (const slot of t.players) assert.ok(slot.pose?.head, `${name} names a pose that does not exist`);
+    const built = templateScene(name, mine, sample);
+    const clean = cleanScene(JSON.parse(JSON.stringify(built)));
+    assert.equal(clean.players.length, t.players.length, name);
+    // nothing was silently dropped or clamped
+    assert.deepEqual(clean.world, built.world, name);
+    clean.players.forEach((p, i) => {
+      assert.deepEqual(p.items, built.players[i].items, name);
+      assert.deepEqual([p.x, p.z, p.turn], [built.players[i].x, built.players[i].z, built.players[i].turn], name);
+      assert.equal(clean.skins[p.skin].png, (mine.skins[i] ?? sample).png, name);
+    });
+    assert.equal(clean.background, built.background, name);
+  }
+  assert.equal(templateScene('squad', mine, sample).players.length, 3);
+  const four = { ...mine, players: Array(4).fill(mine.players[0]) };
+  assert.equal(templateScene('squad', four, sample).players.length, 4);
 });

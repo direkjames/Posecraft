@@ -6,6 +6,7 @@ import { loadTextures } from './textures.js';
 import { GROUNDS, PROPS, PARTICLES, MAX_PROPS, emptyWorld, newProp, cleanWorld } from './world.js';
 import { createWorldView } from './worldview.js';
 import { paintScenery } from './scenery.js';
+import { TEMPLATES, templateScene } from './templates.js';
 import { LIMIT, loadList, storeList } from './saved.js';
 import { fetchSkin } from './lookup.js';
 import '@fontsource/bricolage-grotesque/latin-700.css';
@@ -1432,6 +1433,31 @@ function onFile(input, handle) {
 $('#save-scene').onclick = () => saveFile(capture(), 'posecraft-scene.json');
 $('#open-scene').onclick = () => $('#scene-file').click();
 onFile('#scene-file', data => replaceScene(cleanScene(data), 'Scene opened.'));
+
+// ---- templates ----
+async function useTemplate(name) {
+  const t = TEMPLATES[name];
+  const sample = { png: dataUrl(sample0.canvas, 'image/png'), slim: sample0.slim };
+  try {
+    await replaceScene(cleanScene(templateScene(name, capture(), sample)), `${t.label} applied.`);
+  } catch (error) {
+    console.warn(error);
+    $('#template-msg').textContent = 'That template could not be applied.';
+    return;
+  }
+  // framed after the scene is in place, so it fits whoever is in it
+  frameShot(t.shot, { azimuth: t.azimuth, elevation: t.elevation });
+  if (t.pan) {
+    const width = 2 * camera.position.distanceTo(orbit.target) * halfTan() * camera.aspect;
+    const across = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).multiplyScalar(width * t.pan);
+    camera.position.add(across);
+    orbit.target.add(across);
+    orbit.update();
+    render();
+  }
+  $('#template-msg').textContent = `${t.label} applied. Restore previous brings your scene back.`;
+}
+choices('#templates', Object.entries(TEMPLATES).map(([key, t]) => [key, t.label]), 'template', useTemplate);
 
 let blank; // the scene the app starts with
 $('#new-scene').onclick = () => replaceScene(blank, 'Started a new scene. Restore previous brings the old one back.');
