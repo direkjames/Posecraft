@@ -50,7 +50,21 @@ export function createStudio(renderer, scene, camera) {
     const a = THREE.MathUtils.degToRad(direction), e = THREE.MathUtils.degToRad(height);
     light.position.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)).multiplyScalar(80)
       .add(light.target.position);
+    light.position.sub(light.target.position).multiplyScalar(1 + reach / 80).add(light.target.position);
   };
+  let reach = 0; // extra distance for casts wider than one player
+
+  /** Centres the lights on the cast and widens the shadows to fit it. */
+  function setBounds({ x, z, radius }) {
+    reach = radius - 30;
+    for (const light of [key, sky, rimA, rimB, lamp]) {
+      light.target.position.set(x, 18, z);
+      if (!light.shadow) continue;
+      Object.assign(light.shadow.camera, { left: -radius, right: radius, top: radius, bottom: -radius, far: 200 + radius * 2 });
+      light.shadow.camera.updateProjectionMatrix();
+    }
+    if (settings) aim(lamp, settings.extraDirection, settings.extraHeight);
+  }
 
   let settings;
   function setLights(next) {
@@ -259,7 +273,7 @@ export function createStudio(renderer, scene, camera) {
   }
 
   return {
-    setLights, setSize, accumulate, present, background, view,
+    setLights, setBounds, setSize, accumulate, present, background, view,
     // blur needs more samples to look smooth
     get samples() { return view.blur > 0 ? PREVIEW_SAMPLES * 2 : PREVIEW_SAMPLES; },
     maxSize: renderer.capabilities.maxTextureSize,

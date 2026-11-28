@@ -5,6 +5,7 @@ import { LIMIT, loadList, storeList } from './saved.js';
 import { fetchSkin } from './lookup.js';
 import '@fontsource/bricolage-grotesque/latin-700.css';
 import { buildRig } from './rig.js';
+import { MAX_PLAYERS, PLACE, clampPlace, freeSpot, newPlayer, snapshot, signature, bounds } from './cast.js';
 import { readSkin, skinTexture, placeholderSkin } from './skin.js';
 import { createStudio } from './studio.js';
 import { BACKGROUNDS, GROUPS, LIGHTS } from './presets.js';
@@ -56,9 +57,15 @@ let dirty = true, running = false, busy = false, sample = 0, restedAt = 0;
 
 let focusPoint = null;
 
+// the cast, and which of them the panels are editing
+let players = [];
+let active = 0;
+const me = () => players[active];
+
 function headCentre() {
-  rig.root.updateMatrixWorld(true);
-  return rig.head.localToWorld(new THREE.Vector3(0, 4, 0));
+  const p = me();
+  p.holder.updateWorldMatrix(true, true);
+  return p.rig.head.localToWorld(new THREE.Vector3(0, 4, 0));
 }
 
 function render() {
@@ -67,7 +74,9 @@ function render() {
 }
 
 function highlight(on) {
-  for (const m of rig.meshes) m.material.emissive.set(on && m.userData.joint === selected ? '#4a1a10' : '#000000');
+  for (const p of players) {
+    for (const mesh of p.rig.meshes) mesh.material.emissive.set(on && p === me() && mesh.userData.joint === selected ? '#4a1a10' : '#000000');
+  }
 }
 
 function loop(now) {
@@ -91,21 +100,50 @@ function loop(now) {
 }
 
 // ---- state ----
-let pose = structuredClone(PRESETS.Wave);
-let committed = JSON.stringify(pose);
+const sample0 = placeholderSkin();
+let committed = [];
 const history = [];
 let selected = 'rElbow';
 let limited = true;
-let skin, rig;
+let nextId = 1;
 
+/** Builds, moves and poses the 3D objects so they match the cast. */
 function refresh() {
-  rig.apply(pose);
+  for (const p of players) {
+    if (!p.holder) {
+      p.holder = new THREE.Group();
+      scene.add(p.holder);
+    }
+    if (p.built?.skin !== p.skin || p.built.solid !== p.solid) {
+      if (p.rig) { p.holder.remove(p.rig.root); p.rig.dispose(); }
+      p.rig = buildRig(skinTexture(p.skin.canvas), p.skin, { solid: p.solid });
+      for (const mesh of p.rig.meshes) mesh.userData.player = p.id;
+      p.holder.add(p.rig.root);
+      p.built = { skin: p.skin, solid: p.solid };
+      p.posed = null;
+    }
+    p.holder.position.set(p.x, p.lift, p.z);
+    p.holder.rotation.y = THREE.MathUtils.degToRad(p.turn);
+    p.holder.scale.setScalar(p.size / 100);
+    p.holder.visible = !p.hidden;
+    const posed = JSON.stringify(p.pose);
+    if (p.posed !== posed) {
+      p.rig.apply(p.pose);
+      p.posed = posed;
+    }
+  }
+  studio.setBounds(bounds(players));
   render();
 }
 
+function discard(p) {
+  scene.remove(p.holder);
+  p.rig.dispose();
+}
+
 function commit() {
-  const now = JSON.stringify(pose);
-  if (now !== committed) {
+  const now = snapshot(players);
+  if (signature(now) !== signature(committed)) {
     history.push(committed);
     if (history.length > 100) history.shift();
     committed = now;
@@ -113,18 +151,92 @@ function commit() {
   $('#undo').disabled = !history.length;
 }
 
-function setSkin(next) {
-  skin = next;
-  if (rig) { scene.remove(rig.root); rig.dispose(); }
-  rig = buildRig(skinTexture(skin.canvas), skin, { solid: $('#solid').checked });
-  scene.add(rig.root);
-  for (const b of document.querySelectorAll('[data-arm]')) {
-    b.setAttribute('aria-pressed', (b.dataset.arm === 'slim') === skin.slim);
-    b.disabled = skin.legacy; // old skins are always classic
-  }
-  refresh();
+// ---- the cast ----
+function showCast() {
+  $('#cast').replaceChildren(...players.map((p, i) => {
+    const row = document.createElement('li');
+    const button = (textContent, onclick, label) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', textContent, onclick });
+      if (label) b.setAttribute('aria-label', label);
+      return b;
+    };
+    const pick = button(p.name, () => setActive(i));
+    pick.setAttribute('aria-pressed', i === active);
+    const hide = button(p.hidden ? 'Show' : 'Hide', () => { p.hidden = !p.hidden; showCast(); refresh(); commit(); }, `${p.hidden ? 'Show' : 'Hide'} ${p.name}`);
+    const remove = button('Remove', () => removePlayer(i), `Remove ${p.name}`);
+    remove.disabled = players.length === 1;
+    row.append(pick, hide, remove);
+    return row;
+  }));
+  $('#add-player').disabled = $('#copy-player').disabled = players.length >= MAX_PLAYERS;
 }
-$('#solid').onchange = () => setSkin(skin);
+
+// everything in the panels that belongs to one player
+function showPlayer() {
+  const p = me();
+  for (const b of document.querySelectorAll('[data-arm]')) {
+    b.setAttribute('aria-pressed', (b.dataset.arm === 'slim') === p.skin.slim);
+    b.disabled = p.skin.legacy; // old skins are always classic
+  }
+  $('#solid').checked = p.solid;
+  for (const input of document.querySelectorAll('[data-place]')) {
+    input.value = p[input.dataset.place];
+    $(`#${input.id}-out`).textContent = `${input.value}${input.dataset.unit}`;
+  }
+  select(selected);
+}
+
+function setActive(i) {
+  active = i;
+  focusPoint = null;
+  showCast();
+  showPlayer();
+}
+
+function addPlayer(from) {
+  if (players.length >= MAX_PLAYERS) return;
+  const values = from
+    ? { skin: from.skin, solid: from.solid, pose: structuredClone(from.pose), turn: from.turn, size: from.size, lift: from.lift }
+    : { skin: sample0, pose: standing() };
+  players.push(newPlayer(nextId++, { ...values, x: freeSpot(players) }));
+  active = players.length - 1;
+  refresh();
+  setActive(active);
+  commit();
+  frameShot('full'); // so the newcomer is in the picture
+}
+$('#add-player').onclick = () => addPlayer();
+$('#copy-player').onclick = () => addPlayer(me());
+
+function removePlayer(i) {
+  const [gone] = players.splice(i, 1);
+  discard(gone);
+  if (active >= i && active > 0) active--;
+  refresh();
+  setActive(active);
+  commit();
+  $('#cast-msg').textContent = `Removed ${gone.name}. Undo brings them back.`;
+}
+
+for (const input of document.querySelectorAll('[data-place]')) {
+  const key = input.dataset.place;
+  input.oninput = () => {
+    me()[key] = clampPlace(key, Number(input.value));
+    $(`#${input.id}-out`).textContent = `${input.value}${input.dataset.unit}`;
+    refresh();
+  };
+  input.onchange = commit;
+}
+
+function setSkin(skin, name) {
+  me().skin = skin;
+  if (name) me().name = name.slice(0, 24);
+  refresh();
+  showCast();
+  showPlayer();
+  commit();
+}
+$('#solid').onchange = e => { me().solid = e.target.checked; refresh(); commit(); };
 
 // ---- joint panel ----
 const part = $('#part');
@@ -133,31 +245,31 @@ for (const [id, j] of Object.entries(JOINTS)) part.add(new Option(j.label, id));
 function select(id) {
   selected = id;
   part.value = id;
-  $('.tag').textContent = `${JOINTS[id].label} selected`;
+  $('.tag').textContent = `${players.length > 1 ? me().name + ': ' : ''}${JOINTS[id].label} selected`;
   const box = $('#sliders');
   box.replaceChildren(...JOINTS[id].axes.map(a => {
     const [min, max] = limited ? [a.min, a.max] : a.free;
     const label = document.createElement('label');
     label.innerHTML = `<span class="row">${a.label}<output></output></span><input type="range" min="${min}" max="${max}" data-key="${a.key}">`;
     const input = label.querySelector('input');
-    input.value = pose[id][a.key];
-    label.querySelector('output').textContent = `${pose[id][a.key]}°`;
-    input.oninput = () => { pose[id][a.key] = Number(input.value); label.querySelector('output').textContent = `${input.value}°`; refresh(); };
+    input.value = me().pose[id][a.key];
+    label.querySelector('output').textContent = `${me().pose[id][a.key]}°`;
+    input.oninput = () => { me().pose[id][a.key] = Number(input.value); label.querySelector('output').textContent = `${input.value}°`; refresh(); };
     input.onchange = commit;
     return label;
   }));
-  if (rig) refresh();
+  render();
 }
 
 function syncSliders() {
   for (const input of document.querySelectorAll('#sliders input')) {
-    input.value = pose[selected][input.dataset.key];
+    input.value = me().pose[selected][input.dataset.key];
     input.parentElement.querySelector('output').textContent = `${input.value}°`;
   }
 }
 
 function setPose(next) {
-  pose = next;
+  me().pose = next;
   syncSliders();
   refresh();
 }
@@ -166,7 +278,10 @@ part.onchange = () => select(part.value);
 $('#limits').onchange = e => {
   limited = e.target.checked;
   if (limited) {
-    for (const [id, values] of Object.entries(pose)) for (const k in values) values[k] = clamp(id, k, values[k]);
+    for (const p of players) {
+      for (const [id, values] of Object.entries(p.pose)) for (const k in values) values[k] = clamp(id, k, values[k]);
+    }
+    refresh();
     commit();
   }
   select(selected);
@@ -174,10 +289,19 @@ $('#limits').onchange = e => {
 $('#undo').onclick = () => {
   if (!history.length) return;
   committed = history.pop();
-  setPose(JSON.parse(committed));
+  // keep the 3D objects of players who are still there
+  const old = new Map(players.map(p => [p.id, p]));
+  players = snapshot(committed).map(values => Object.assign(old.get(values.id) ?? {}, values));
+  for (const [id, p] of old) if (!players.some(x => x.id === id)) discard(p);
+  // a player brought back needs new objects
+  for (const p of players) if (!old.has(p.id)) p.built = p.holder = p.rig = null;
+  active = Math.min(active, players.length - 1);
+  refresh();
+  setActive(active);
   $('#undo').disabled = !history.length;
+  $('#cast-msg').textContent = '';
 };
-$('#mirror').onclick = () => { setPose(mirrored(pose)); commit(); };
+$('#mirror').onclick = () => { setPose(mirrored(me().pose)); commit(); };
 $('#stand').onclick = () => { setPose(standing()); commit(); };
 
 // ---- drag to pose ----
@@ -186,6 +310,7 @@ const ray = new THREE.Raycaster();
 let drag = null;
 let orbit;
 let moving = false; // the Move button: drags slide the camera instead of posing
+let placing = false; // the Place button: drags slide a player along the floor
 
 const DRAG = { // joint kind -> [horizontal axis, vertical axis]
   head: ['turn', 'nod'], body: ['turn', 'lean'], waist: ['side', 'bend'],
@@ -200,24 +325,30 @@ function hit(e) {
   ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
   camera.quaternion.copy(aimed);
   camera.updateMatrixWorld();
+  const meshes = players.filter(p => !p.hidden).flatMap(p => p.rig.meshes);
   // skip see-through pixels of the outer layer
-  return ray.intersectObjects(rig.meshes, false).find(h => {
+  return ray.intersectObjects(meshes, false).find(h => {
     if (!h.object.material.alphaTest) return true;
-    const x = Math.min(63, Math.floor(h.uv.x * 64)), y = Math.min(skin.canvas.height - 1, Math.floor(h.uv.y * skin.canvas.height));
-    return skin.canvas.getContext('2d').getImageData(x, y, 1, 1).data[3] > 127;
+    const { canvas: image } = players.find(p => p.id === h.object.userData.player).skin;
+    const x = Math.min(63, Math.floor(h.uv.x * 64)), y = Math.min(image.height - 1, Math.floor(h.uv.y * image.height));
+    return image.getContext('2d').getImageData(x, y, 1, 1).data[3] > 127;
   });
+}
+
+function cancelDrag() {
+  if (drag.slide) Object.assign(me(), drag.slide);
+  else me().pose[drag.id] = drag.start;
+  drag = null;
+  syncSliders();
+  showPlayer();
+  refresh();
 }
 
 canvas.addEventListener('pointerdown', e => {
   if (busy) return;
   if (drag) {
-    // a second finger means they wanted to move or zoom: take back the accidental pose
-    if (e.pointerType === 'touch') {
-      pose[drag.id] = drag.start;
-      drag = null;
-      syncSliders();
-      refresh();
-    }
+    // a second finger means they wanted to move or zoom: take back the accidental change
+    if (e.pointerType === 'touch') cancelDrag();
     return;
   }
   if (e.button !== 0) return;
@@ -226,25 +357,45 @@ canvas.addEventListener('pointerdown', e => {
   orbit.enabled = !h;
   if (!h) return;
   const id = h.object.userData.joint;
-  select(id);
+  const who = players.findIndex(p => p.id === h.object.userData.player);
+  selected = id;
+  setActive(who);
   canvas.setPointerCapture(e.pointerId);
-  drag = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, start: { ...pose[id] }, point: h.point };
+  drag = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY, start: { ...me().pose[id] }, point: h.point };
+  if (placing) {
+    drag.slide = { x: me().x, z: me().z };
+    // skin pixels of floor per screen pixel at that distance, along the camera's own right and forward
+    drag.step = (2 * camera.position.distanceTo(h.point) * halfTan()) / canvas.clientHeight;
+    drag.across = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).setY(0).normalize();
+  }
 });
 
 canvas.addEventListener('pointermove', e => {
   if (!drag || e.pointerId !== drag.pointer) return;
+  if (drag.slide) {
+    // dragging down brings the player closer; a plane intersection would leap at low camera angles
+    const right = (e.clientX - drag.x) * drag.step, near = (e.clientY - drag.y) * drag.step;
+    const { x, z } = drag.across;
+    me().x = clampPlace('x', drag.slide.x + x * right - z * near);
+    me().z = clampPlace('z', drag.slide.z + z * right + x * near);
+    showPlayer();
+    refresh();
+    return;
+  }
   const { id, start } = drag;
+  const values = me().pose[id];
   const kind = DRAG[id] ? id : id.slice(1);
   const [hKey, vKey] = DRAG[kind];
-  const front = Math.cos(orbit.getAzimuthalAngle()) >= 0 ? 1 : -1;
+  // seen from behind the player, left and right swap
+  const front = Math.cos(orbit.getAzimuthalAngle() - THREE.MathUtils.degToRad(me().turn)) >= 0 ? 1 : -1;
   const dx = (e.clientX - drag.x) * 0.6 * front, dy = (e.clientY - drag.y) * 0.6;
   if (hKey) {
     const flip = (kind === 'Arm' || kind === 'Leg') && id[0] === 'r' ? -1 : 1;
-    pose[id][hKey] = clamp(id, hKey, start[hKey] + dx * flip, limited);
+    values[hKey] = clamp(id, hKey, start[hKey] + dx * flip, limited);
   }
   // dragging down nods/leans/bends forward for head, body and waist; dragging up raises limbs
   const down = kind === 'head' || kind === 'body' || kind === 'waist';
-  pose[id][vKey] = clamp(id, vKey, start[vKey] + (down ? dy : -dy), limited);
+  values[vKey] = clamp(id, vKey, start[vKey] + (down ? dy : -dy), limited);
   syncSliders();
   refresh();
 });
@@ -267,13 +418,17 @@ for (const type of ['pointerup', 'pointercancel']) {
 orbit = new OrbitControls(camera, canvas);
 orbit.listenToKeyEvents(canvas);
 orbit.keyPanSpeed = 24;
-$('#move').onclick = () => {
-  moving = !moving;
+function setTool(move, place) {
+  moving = move;
+  placing = place;
   $('#move').setAttribute('aria-pressed', moving);
+  $('#place').setAttribute('aria-pressed', placing);
   orbit.mouseButtons.LEFT = moving ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
   orbit.touches.ONE = moving ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
-  canvas.style.cursor = moving ? 'move' : '';
-};
+  canvas.style.cursor = moving ? 'move' : placing ? 'grab' : '';
+}
+$('#move').onclick = () => setTool(!moving, false);
+$('#place').onclick = () => setTool(false, !placing);
 orbit.minDistance = 4;
 orbit.maxDistance = 2500;
 orbit.maxPolarAngle = Math.PI * 0.8;
@@ -308,16 +463,24 @@ function frameShot(name, { azimuth, elevation } = angles()) {
   let { height, width, drop } = SHOTS[name];
   let target;
   if (name === 'full') {
-    // fit whatever the pose is doing
-    rig.root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(rig.root, true);
+    // fit the whole visible cast, whatever their poses are doing
+    const box = new THREE.Box3();
+    for (const p of players.filter(x => !x.hidden)) {
+      p.holder.updateWorldMatrix(true, true);
+      box.union(new THREE.Box3().setFromObject(p.holder, true));
+    }
+    if (box.isEmpty()) box.set(new THREE.Vector3(-8, 0, -4), new THREE.Vector3(8, 32, 4));
     const size = box.getSize(new THREE.Vector3());
     target = box.getCenter(new THREE.Vector3());
     height = Math.max(24, size.y * 1.18);
     width = Math.max(size.x, size.z) * 1.15;
   } else {
+    // the selected player, at their size
+    const scale = me().size / 100;
+    height *= scale;
+    width *= scale;
     target = headCentre();
-    target.y -= drop;
+    target.y -= drop * scale;
   }
   place(target, Math.max(height, width / camera.aspect) / (2 * halfTan()), azimuth, elevation);
 }
@@ -709,7 +872,7 @@ function savedList({ kind, noun, list, form, input, message, current, use }) {
 
 savedList({
   kind: 'pose', noun: 'pose', list: '#saved', form: '#save', input: '#pose-name', message: '#pose-msg',
-  current: () => structuredClone(pose), use: usePose,
+  current: () => structuredClone(me().pose), use: usePose,
 });
 savedList({
   kind: 'camera', noun: 'camera', list: '#cameras', form: '#save-camera', input: '#camera-name', message: '#camera-msg',
@@ -738,7 +901,7 @@ $('#lookup').onsubmit = async e => {
   try {
     const found = await fetchSkin($('#username').value);
     const next = await readSkin(found.blob);
-    setSkin({ ...next, slim: !next.legacy && found.slim });
+    setSkin({ ...next, slim: !next.legacy && found.slim }, found.name);
     $('#msg').textContent = `Loaded ${found.name}'s skin.`;
   } catch (error) {
     $('#msg').textContent = error.message;
@@ -762,7 +925,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorke
 async function load(file) {
   if (!file) return;
   try {
-    setSkin(await readSkin(file));
+    setSkin(await readSkin(file), file.name.replace(/\.png$/i, ''));
     $('#msg').textContent = `Loaded ${file.name}.`;
   } catch (e) {
     $('#msg').textContent = e.message;
@@ -772,14 +935,16 @@ $('#file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
 $('.drop').onclick = () => $('#file').click();
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (!busy) load(e.dataTransfer.files[0]); });
-for (const b of document.querySelectorAll('[data-arm]')) b.onclick = () => setSkin({ ...skin, slim: b.dataset.arm === 'slim' });
+for (const b of document.querySelectorAll('[data-arm]')) b.onclick = () => setSkin({ ...me().skin, slim: b.dataset.arm === 'slim' });
 
 camera.fov = lensFov(50);
 camera.updateProjectionMatrix();
+players = [newPlayer(nextId++, { skin: sample0, pose: structuredClone(PRESETS.Wave) })];
+refresh();
 setBackground('golden');
 setLightPreset('golden');
-setSkin(placeholderSkin());
-select(selected);
+setActive(0);
+committed = snapshot(players);
 setShape('16:9');
 fullBody();
 $('#undo').disabled = true;

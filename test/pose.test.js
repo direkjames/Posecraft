@@ -5,6 +5,7 @@ import { standing, mirrored, clamp, sanitize, JOINTS, PRESETS, randomPose } from
 import { loadList, storeList } from '../src/saved.js';
 import { cleanCamera, pictureSize, SHAPES } from '../src/camera.js';
 import { readAnswer } from '../src/lookup.js';
+import { MAX_PLAYERS, bounds, clampPlace, freeSpot, newPlayer, snapshot, signature } from '../src/cast.js';
 import { BACKGROUNDS, DEFAULT_LOOK, GROUPS, LIGHTS } from '../src/presets.js';
 import { readFileSync } from 'node:fs';
 
@@ -200,4 +201,24 @@ test('every lighting preset is complete and fits its controls', () => {
     }
     for (const key of Object.keys(l)) assert.ok(key in DEFAULT_LOOK || key === 'group' || key === 'label', `${name} has stray ${key}`);
   }
+});
+
+test('players: new ones find room, bounds cover them, and undo sees real changes only', () => {
+  const skin = {}, cast = [];
+  for (let id = 1; id <= MAX_PLAYERS; id++) cast.push(newPlayer(id, { skin, pose: standing(), x: freeSpot(cast) }));
+  assert.equal(new Set(cast.map(p => p.x)).size, MAX_PLAYERS);
+  const { x, radius } = bounds(cast);
+  for (const p of cast) assert.ok(Math.abs(p.x - x) + 10 < radius);
+  assert.deepEqual(bounds([cast[0]]), { x: 0, z: 0, radius: 30 });
+  assert.equal(clampPlace('x', 999), 40);
+
+  const before = snapshot(cast);
+  cast[0].rig = { not: 'saved' };
+  assert.equal(signature(snapshot(cast)), signature(before));
+  cast[0].pose.head.turn = 10;
+  assert.notEqual(signature(snapshot(cast)), signature(before));
+  assert.equal(before[0].pose.head.turn, 0, 'snapshots do not share poses');
+  cast[0].pose.head.turn = 0;
+  cast[1].skin = {};
+  assert.notEqual(signature(snapshot(cast)), signature(before));
 });

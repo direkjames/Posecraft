@@ -166,9 +166,13 @@ export function buildRig(texture, { slim, legacy, hat, canvas }, { solid = true 
       bend(side + 'Knee', rad(p[side + 'Knee'].bend));
     }
     // keep the lowest point on the floor
+    // measured without the parent, which only moves, turns and resizes the whole player
+    const parent = root.parent;
+    root.parent = null;
     root.position.y = 0;
     root.updateMatrixWorld(true);
     root.position.y = -new THREE.Box3().setFromObject(root, true).min.y;
+    root.parent = parent;
   }
 
   return { root, head, meshes, apply, dispose: () => { meshes.forEach(m => m.geometry.dispose()); materials.forEach(m => m.dispose()); texture.dispose(); } };

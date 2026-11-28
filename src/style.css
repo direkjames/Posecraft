@@ -16,7 +16,7 @@ h1{font:700 23px 'Bricolage Grotesque',system-ui,sans-serif;margin-right:auto}
 h2{font-size:14px;margin-bottom:8px}
 .seg{display:flex;gap:4px}
 .seg button{flex:1}
-main{flex:1;min-height:0;display:grid;grid-template-columns:248px 1fr 288px;gap:12px;padding:0 12px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:minmax(0,1fr);gap:12px;padding:0 12px}
 aside{background:var(--panel);border-radius:16px;padding:16px;box-shadow:var(--shadow);overflow:auto;display:flex;flex-direction:column;gap:16px}
 label{display:block;color:var(--mute)}
 select{width:100%;margin-bottom:8px}
@@ -58,7 +58,11 @@ section>h2{margin-bottom:0}
 .saved{list-style:none;padding:0}
 .saved li{display:flex;gap:6px;margin-bottom:6px}
 .saved li button:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-.tabs{display:none}
+.tabs{display:flex;gap:4px;position:sticky;top:-16px;z-index:3;background:var(--panel);padding:8px 0;margin:-8px 0}
+.tabs button{flex:1;padding:0 2px;font-size:13px}
+aside>section{display:none}
+main[data-tab=players] section[data-tab=players],main[data-tab=pose] section[data-tab=pose],main[data-tab=light] section[data-tab=light],main[data-tab=camera] section[data-tab=camera],main[data-tab=scene] section[data-tab=scene]{display:block}
+#cast li button:not(:first-child){padding:0 8px}
 h3{font-size:12px;color:var(--mute);font-weight:600}
 section>h3{margin-bottom:-4px}
 .choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
@@ -74,16 +78,13 @@ section>h3{margin-bottom:-4px}
   header .theme{order:3;width:100%}
   main{display:flex;flex-direction:column;gap:10px;padding:0 8px}
   aside{display:contents}
-  aside>section{display:none;background:var(--panel);border-radius:16px;padding:14px;box-shadow:var(--shadow);order:3}
-  main[data-tab=skin] section[data-tab=skin],main[data-tab=pose] section[data-tab=pose],main[data-tab=light] section[data-tab=light],main[data-tab=camera] section[data-tab=camera],main[data-tab=scene] section[data-tab=scene]{display:block}
+  aside>section{background:var(--panel);border-radius:16px;padding:14px;box-shadow:var(--shadow);order:3}
   .stage{order:1;min-height:0;border-radius:14px}
-  .tabs{display:flex;order:2;gap:4px;position:sticky;top:0;z-index:2;background:var(--bg);padding:4px 0}
-  .tabs button{flex:1;padding:0 4px}
-  .hint{order:4;padding:0 6px;font-size:12px}
+  .tabs{order:2;top:0;margin:0;background:var(--bg);padding:4px 0}
   canvas{inset:0 0 60px 0}
   .tag{opacity:0}
-  .tools{bottom:8px;gap:4px}
-  .tools button{padding:0 8px}
+  .tools{bottom:8px;gap:3px}
+  .tools button{padding:0 7px;font-size:13px}
   button,select,input[type=text]{min-height:44px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
